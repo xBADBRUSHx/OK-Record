@@ -1,6 +1,6 @@
 # Architecture
 
-Last Updated: 2026-07-18
+Last Updated: 2026-10-03
 
 `Architecture.md` is the level-1 architecture contract map and the single architecture authority for OK-Record. Scoped docs may own build, packaging, or platform procedures, but they must not duplicate architecture truth.
 
@@ -35,7 +35,7 @@ WHY: The product value is clean artwork-state snapshots that can survive interru
 
 Status: implemented
 
-Contract: `OK-Record` is the user-visible product spelling. `ok-record` is the technical slug for schemas, CSS classes, addon filenames, and web/update paths. `okRecord` is used for JavaScript identifiers, and `ok_record` is used for C++ namespaces. The stable install identity remains `com.badbrush.okrecord`.
+Contract: `OK-Record` is the user-visible product spelling, including package names, release assets, project folders, and generated export file prefixes. `ok-record` is the technical slug for schemas, CSS classes, addon filenames, and web/update paths. `okRecord` is used for JavaScript identifiers, and `ok_record` is used for C++ namespaces. The stable install identity remains `com.badbrush.okrecord`.
 
 Owners: `shared/recorder-contract.json`, `uxp/manifest.json`, `packaging/`, `docs/`, `native/src/export_runner.cpp`.
 
@@ -47,7 +47,7 @@ Code anchors:
 
 Verification anchors: shared contract test and residual source scan for the old space-separated product spelling and retired export prefixes.
 
-Forbidden paths: three-letter abbreviation, user-facing space-separated product spelling, retired Stage-era naming, cosmetic manifest-id changes.
+Forbidden paths: three-letter abbreviation, user-facing space-separated product spelling, or retired Stage-era naming without explicit user approval of a product rename; cosmetic manifest-id changes.
 
 Predicted wrong defaults: Renaming the install identity to match the visible product spelling.
 

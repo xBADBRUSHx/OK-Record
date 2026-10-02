@@ -22,7 +22,7 @@ function Assert-ChildPath {
 
     $parentFull = [System.IO.Path]::GetFullPath($ParentPath).TrimEnd("\", "/")
     $childFull = [System.IO.Path]::GetFullPath($ChildPath)
-    if (-not ($childFull -eq $parentFull -or $childFull.StartsWith($parentFull + [System.IO.Path]::DirectorySeparatorChar))) {
+    if (-not $childFull.StartsWith($parentFull + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Refusing to operate outside output root: $childFull"
     }
 }
@@ -67,6 +67,7 @@ $packageDir = Join-Path $stagingRoot $PackageName
 $zipPath = Join-Path $OutputRoot "$PackageName.zip"
 
 Assert-ChildPath -ParentPath $outputFull -ChildPath $packageDir
+Assert-ChildPath -ParentPath $stagingRoot -ChildPath $packageDir
 Assert-ChildPath -ParentPath $outputFull -ChildPath $zipPath
 
 if (Test-Path -LiteralPath $packageDir) {
@@ -101,4 +102,5 @@ Compress-Archive -Path $packageDir -DestinationPath $zipPath -Force
 $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
 Set-Content -LiteralPath "$zipPath.sha256" -Value "$zipHash  $(Split-Path -Leaf $zipPath)" -Encoding ASCII
 
+Remove-Item -LiteralPath $packageDir -Recurse -Force
 Write-Host "User package created: $zipPath"
