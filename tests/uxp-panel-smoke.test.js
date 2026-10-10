@@ -121,6 +121,20 @@ class MockElement {
 
   select() {}
 
+  uxpShowModal() {
+    assert.strictEqual(this.tagName, "DIALOG");
+    return new Promise((resolve) => {
+      this.resolveModal = resolve;
+    });
+  }
+
+  close(value) {
+    this.returnValue = value;
+    if (this.resolveModal) {
+      this.resolveModal(value);
+    }
+  }
+
   querySelector(selector) {
     return findFirstDescendant(this, selector);
   }
@@ -215,6 +229,16 @@ async function waitForCondition(predicate, message) {
   assert(predicate(), message);
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 async function run() {
   const document = new MockDocument();
   global.document = document;
@@ -227,8 +251,16 @@ async function run() {
     clearRecording: 0,
     exportSession: 0,
     exportSequence: 0,
+    exportProgress: 0,
+    cancelExport: 0,
+    writeStep: 0,
     scanRecordings: 0,
     scanSequence: 0,
+    inspections: [],
+    recordingScans: [],
+    sequenceScans: [],
+    sessionExports: [],
+    sequenceExports: [],
   };
   const idleListenerCalls = {
     add: 0,
@@ -245,8 +277,18 @@ async function run() {
   const writeFrameOutputDirs = [];
   const openDocumentIds = new Set([1]);
   let writeFrameCount = 0;
+  let writeFrameFailure = null;
+  let scanOverride = null;
+  let inspectionOverride = null;
+  let sequenceScanOverride = null;
+  let sequenceScanFailure = null;
+  const captureFailureRecords = [];
   let failStepWrite = false;
   let failExportSession = false;
+  let exportProgress = { schema: "ok-record.export-task-progress.v1", phase: "idle", elapsedSeconds: 0, progressPercent: 0 };
+  let exportCompletionGate = null;
+  let stepWriteGate = null;
+  let openPathFailure = null;
   let hostModalFailureCount = 0;
   let closeRecordingDocumentAfterNextContinuityCheck = false;
   let switchDocumentDuringPixelRead = null;
@@ -275,10 +317,11 @@ async function run() {
       return {
         isFile: true,
         name,
+        nativePath: path.join(dataFolder.nativePath, name),
         async read() {
           return "";
         },
-        async write() {},
+        async write(content) { if (name === "capture-failure.json") captureFailureRecords.push(JSON.parse(content)); },
       };
     },
   };
@@ -317,6 +360,7 @@ async function run() {
     shell: {
       async openPath(targetPath, message) {
         openPathCalls.push({ openPath: targetPath, message });
+        if (openPathFailure) throw openPathFailure;
       },
       async openExternal(url, message) {
         openExternalCalls.push({ url, message });
@@ -345,6 +389,7 @@ async function run() {
       async addNotificationListener(events, listener) {
         actionListeners.push({ events, listener });
       },
+      async removeNotificationListener() {},
       validateReference(ref) {
         const documentId = Number(ref && ref._id);
         const referenceOpen = Boolean(
@@ -389,6 +434,8 @@ async function run() {
     },
     imaging: {
       async getPixels(options) {
+        assert.strictEqual(options.colorSpace, "RGB", "automatic and manual capture must request RGB snapshots");
+        assert.strictEqual(options.componentSize, -1, "read at source depth to preserve alpha on PS 25.12 layered 16-bit documents");
         pixelSourceDocumentIds.push(Number(options && options.documentID));
         if (switchDocumentDuringPixelRead) {
           const switchDocument = switchDocumentDuringPixelRead;
@@ -432,6 +479,7 @@ async function run() {
   };
   const addonMock = {
     write_frame(metadata, arrayBuffer) {
+      if (writeFrameFailure) throw writeFrameFailure;
       writeFrameOutputDirs.push(metadata.outputDir);
       writeFrameCount += 1;
       const sessionId = metadata.sessionId || "Timeline";
@@ -466,10 +514,11 @@ async function run() {
       };
     },
     write_step_frame(metadata, arrayBuffer) {
+      addonCalls.writeStep += 1;
       if (failStepWrite) {
         throw new Error("forced step write failure");
       }
-      return {
+      const result = {
         frameIndex: 1,
         frameName: "step_001",
         frameCount: 1,
@@ -481,9 +530,12 @@ async function run() {
         capturedAt: metadata.capturedAt,
         framePath: path.join(metadata.outputDir, "step_001.png"),
       };
+      return stepWriteGate ? stepWriteGate.promise.then(() => result) : result;
     },
-    scan_recordings() {
+    scan_recordings(request) {
       addonCalls.scanRecordings += 1;
+      addonCalls.recordingScans.push(request);
+      if (scanOverride) return { schema: contract.scan.schema, ...scanOverride };
       return {
         schema: contract.scan.schema,
         restored: false,
@@ -493,13 +545,20 @@ async function run() {
         invalidSessionCount: 0,
       };
     },
-    scan_sequence() {
+    inspect_recording_project(request) {
+      addonCalls.inspections.push(request);
+      return { schema: "ok-record.project-inspection.v1", kind: "ordinary", outputDir: "", reason: "", ...inspectionOverride };
+    },
+    scan_sequence(request) {
       addonCalls.scanSequence += 1;
+      addonCalls.sequenceScans.push(request);
+      if (sequenceScanFailure) throw sequenceScanFailure;
       return {
         schema: contract.scan.sequenceSchema,
         frameCount: 0,
         firstFramePath: "",
         lastFramePath: "",
+        ...sequenceScanOverride,
       };
     },
     clear_recording(request) {
@@ -512,8 +571,13 @@ async function run() {
     },
     export_session(request) {
       addonCalls.exportSession += 1;
+      addonCalls.sessionExports.push(request);
       if (failExportSession) {
-        throw new Error("forced export failure");
+        throw Object.assign(new Error("forced export failure"), {
+          recoveredTailFrameCount: 1,
+          recoveryDirectory: "test/recovery/export-tail-1",
+          recoveryReason: "invalid-tail-sidecar",
+        });
       }
 
       const recordingRoot = path.join(request.outputDir, "延时录制_Recordings");
@@ -521,7 +585,7 @@ async function run() {
       const targetDurationSeconds = Number(request.targetDurationSeconds) || 10;
       const outputFps = Number(request.outputFps) || 30;
       const exportedFrameCount = Math.max(1, Math.min(writeFrameCount, Math.floor(targetDurationSeconds * outputFps)));
-      return {
+      const result = {
         schema: contract.export.schema,
         sourceType: "timeline",
         sourcePath: recordingRoot,
@@ -545,12 +609,14 @@ async function run() {
         progressStatus: "end",
         progressPercent: 100,
       };
+      return exportCompletionGate ? exportCompletionGate.promise.then(() => result) : result;
     },
     export_sequence(request) {
       addonCalls.exportSequence += 1;
+      addonCalls.sequenceExports.push(request);
       const targetDurationSeconds = Number(request.targetDurationSeconds) || 10;
       const outputFps = Number(request.outputFps) || 30;
-      return {
+      const result = {
         schema: contract.export.schema,
         sourceType: "directory",
         sourcePath: request.framesDir,
@@ -574,6 +640,18 @@ async function run() {
         progressStatus: "end",
         progressPercent: 100,
       };
+      return exportCompletionGate ? exportCompletionGate.promise.then(() => result) : result;
+    },
+    get_export_progress() {
+      addonCalls.exportProgress += 1;
+      return exportProgress;
+    },
+    cancel_export() {
+      addonCalls.cancelExport += 1;
+      if (exportCompletionGate) {
+        exportCompletionGate.reject(new Error("Export cancelled"));
+      }
+      return true;
     },
   };
 
@@ -605,6 +683,9 @@ async function run() {
     if (request === "./domain/settings-model") {
       return require(path.join(repoRoot, "uxp", "domain", "settings-model.js"));
     }
+    if (request === "./services/capture-failure-log") {
+      return require(path.join(repoRoot, "uxp", "services", "capture-failure-log.js"));
+    }
     if (request === "./services/native-bridge") {
       return {
         writeFrame(metadata, arrayBuffer) {
@@ -618,6 +699,11 @@ async function run() {
           assert.strictEqual(result.schema, "ok-record.scan-result.v1");
           return result;
         },
+        inspectRecordingProject(payload) {
+          const result = addonMock.inspect_recording_project(payload);
+          assert.strictEqual(result.schema, "ok-record.project-inspection.v1");
+          return result;
+        },
         scanSequence(payload) {
           const result = addonMock.scan_sequence(payload);
           assert.strictEqual(result.schema, "ok-record.sequence-scan-result.v1");
@@ -628,15 +714,21 @@ async function run() {
           assert.strictEqual(result.schema, "ok-record.clear-recording-result.v1");
           return result;
         },
-        exportSession(payload) {
-          const result = addonMock.export_session(payload);
+        async exportSession(payload) {
+          const result = await addonMock.export_session(payload);
           assert.strictEqual(result.schema, "ok-record.export-result.v1");
           return result;
         },
-        exportSequence(payload) {
-          const result = addonMock.export_sequence(payload);
+        async exportSequence(payload) {
+          const result = await addonMock.export_sequence(payload);
           assert.strictEqual(result.schema, "ok-record.export-result.v1");
           return result;
+        },
+        getExportProgress() {
+          return addonMock.get_export_progress();
+        },
+        cancelExport() {
+          return addonMock.cancel_export();
         },
       };
     }
@@ -724,12 +816,17 @@ async function run() {
   const recordingButton = document.querySelector(".ok-record-record-status-button");
   const manualStepButton = document.querySelector(".ok-record-step-status-button");
   const exportButton = document.querySelector(".ok-record-export-status-button");
+  const useCurrentTimelineButton = Array.from(document.querySelectorAll("button"))
+    .find((button) => button.querySelector(".ok-record-button-label") &&
+      button.querySelector(".ok-record-button-label").textContent === "使用当前录制时间线");
   const directoryRows = document.querySelectorAll(".ok-record-directory-row");
   const chooseProjectOutputDirButton = directoryRows[0] && directoryRows[0].querySelector("button");
   const clearRecordingButton = document.querySelector(".ok-record-danger-button");
   assert(recordingButton, "recording status button must render");
   assert(manualStepButton, "manual step button must render");
   assert(exportButton, "export status button must render");
+  assert(useCurrentTimelineButton, "a source action must return explicitly to the current recording timeline");
+  assert.strictEqual(useCurrentTimelineButton.parentNode.style.display, "none", "current timeline action stays hidden until another export source is selected");
   assert(chooseProjectOutputDirButton, "project save directory button must render");
   assert(clearRecordingButton, "visible clear sequence-frame button must render");
   assert(exportButton.classList.contains("ok-record-control-button"), "export status button must use the same control surface as recording status buttons");
@@ -838,6 +935,11 @@ async function run() {
     "initial recording must settle before pause checks",
   );
   assert.strictEqual(writeFrameOutputDirs[0], manualProjectOutputDir, "the current PSD must use the manually selected OK-Record project directory");
+  const colorListener = actionListeners.find((entry) => Array.isArray(entry.events) && entry.events.includes("paint"));
+  colorListener.listener("set", { _target: [{ _ref: "property", _property: "foregroundColor" }, { _ref: "application" }] });
+  colorListener.listener("set", { _target: [{ _ref: "color", _property: "foregroundColor" }], source: "photoshopPicker" });
+  await sandbox.runScheduledCapture("color-only regression");
+  assert.strictEqual(writeFrameCount, 1, "changing foreground color must not capture an unchanged canvas");
   assert.strictEqual(addonCalls.clearRecording, 2, "Ctrl+Shift+Alt recording click must not clear sequence frames");
   assert.strictEqual(chooseProjectOutputDirButton.disabled, true, "project save directory button must stay disabled while recording");
   recordingButton.dispatchEvent(new MockEvent("click"));
@@ -855,21 +957,64 @@ async function run() {
   assert(idleListenerCalls.add >= 1, "recording with idle capture delay must register the idle listener");
   assert(idleListenerCalls.idleTimes.includes(0.1), "recording must configure the requested idle capture delay");
 
+  const idleListenerRemovalsBeforeStepFailure = idleListenerCalls.remove;
   failStepWrite = true;
   manualStepButton.dispatchEvent(new MockEvent("click"));
   await waitForCondition(
-    () => idleListenerCalls.remove >= 1,
-    "manual capture failure while recording must release the idle listener",
+    () => captureFailureRecords.length === 1,
+    "manual capture failure must save its diagnostic",
   );
   assert.strictEqual(
-    idleListenerCalls.idleTimes[idleListenerCalls.idleTimes.length - 1],
-    0,
-    "manual capture failure while recording must reset the Photoshop idle timeout",
+    idleListenerCalls.remove,
+    idleListenerRemovalsBeforeStepFailure,
+    "manual step failure must preserve the recording idle listener",
   );
+  assert.strictEqual(recordingButton.querySelector(".ok-record-record-text").textContent, "录制中 1 帧", "manual step failure must preserve recording state and indicator");
   assert(alertMessages.some((message) => message.includes("手动采样失败") && message.includes("forced step write failure")), "manual step failure must show a blocking alert with the error details");
-
+  assert.strictEqual(captureFailureRecords.length, 1, "manual capture failure must update the persistent diagnostic");
+  assert.strictEqual(captureFailureRecords[0].operation, "手动采样");
+  assert.strictEqual(captureFailureRecords[0].phase, "frameCommit");
+  assert.strictEqual(captureFailureRecords[0].stage, "native-write");
+  assert.strictEqual(captureFailureRecords[0].targetWidth, 0, "manual steps read full-size pixels");
+  assert(alertMessages[alertMessages.length - 1].includes("capture-failure.json"), "manual failure alert must include the diagnostic path");
   failStepWrite = false;
+  await sandbox.stopRecording();
   timers.length = 0;
+  sandbox.setRecorderState({ state: "Paused" });
+  sandbox.updateControlState();
+  stepWriteGate = deferred();
+  const stepWritesBeforeOverlap = addonCalls.writeStep;
+  const pendingStep = sandbox.captureNow();
+  await waitForCondition(() => addonCalls.writeStep === stepWritesBeforeOverlap + 1, "a paused step must reach the native write");
+  assert.strictEqual(recordingButton.querySelector(".ok-record-record-text").textContent, "暂停录制 1 帧", "step saving must retain the paused recording indicator");
+  assert(manualStepButton.querySelector(".ok-record-step-indicator-sampling"), "step saving must show its own activity indicator");
+  await assert.rejects(sandbox.captureNow(), /忙碌/, "a second step must not clear the in-flight save");
+  assert(manualStepButton.querySelector(".ok-record-step-indicator-sampling"), "overlap rejection must leave the first save active");
+  stepWriteGate.resolve();
+  await pendingStep;
+  stepWriteGate = null;
+  assert.strictEqual(recordingButton.querySelector(".ok-record-record-text").textContent, "暂停录制 1 帧", "completed step must preserve paused state");
+  sandbox.setRecorderState({ state: "Idle" });
+  sandbox.updateControlState();
+
+  const documentBeforeStepSwitch = photoshopMock.app.activeDocument;
+  const stepWritesBeforeSwitch = addonCalls.writeStep;
+  const switchedBeforeModal = sandbox.captureNow();
+  photoshopMock.app.activeDocument = { ...documentBeforeStepSwitch, id: 2, path: path.join(repoRoot, "tests", "out", "other.psd") };
+  openDocumentIds.add(2);
+  await assert.rejects(switchedBeforeModal, /文档/);
+  assert.strictEqual(addonCalls.writeStep, stepWritesBeforeSwitch, "switching documents before modal entry must not write a step");
+  photoshopMock.app.activeDocument = documentBeforeStepSwitch;
+
+  switchDocumentDuringPixelRead = () => {
+    photoshopMock.app.activeDocument = { ...documentBeforeStepSwitch, id: 2, path: path.join(repoRoot, "tests", "out", "other.psd") };
+  };
+  await assert.rejects(sandbox.captureNow(), /文档/);
+  assert.strictEqual(addonCalls.writeStep, stepWritesBeforeSwitch, "switching documents during pixel read must abort before native commit");
+  assert.strictEqual(captureFailureRecords[captureFailureRecords.length - 1].phase, "documentRead");
+  assert.strictEqual(captureFailureRecords[captureFailureRecords.length - 1].stage, "document-context");
+  photoshopMock.app.activeDocument = documentBeforeStepSwitch;
+
   photoshopMock.app.activeDocument.path = savedDocumentPath;
   photoshopMock.app.activeDocument.id = 1;
   const recordingDocument = photoshopMock.app.activeDocument;
@@ -949,7 +1094,7 @@ async function run() {
 
   const documentChangeListener = actionListeners.find((entry) => Array.isArray(entry.events) && entry.events.includes("paint"));
   assert(documentChangeListener, "recording must subscribe to Photoshop document change events");
-  documentChangeListener.listener("paint", {});
+  documentChangeListener.listener("set", { _target: [{ _ref: "property", _property: "opacity" }, { _ref: "layer" }] });
   await flushMicrotasks();
   await waitForCondition(() => timers.length > 0, "recording restart must schedule a timed capture for host-modal deferral coverage");
   const hostModalScheduledCapture = timers.shift();
@@ -1033,11 +1178,16 @@ async function run() {
   await waitForCondition(() => exportButton.disabled === false, "export button must re-enable after recording pauses");
   assert.strictEqual(exportButton.getAttribute("aria-disabled"), "false", "export button aria-disabled must clear before export");
   assert((exportButton.eventListeners.get("click") || []).length > 0, "export button must retain its click listener");
+  const alertCountBeforeExportSuccess = alertMessages.length;
   exportButton.dispatchEvent(new MockEvent("click"));
   await runNextTimer("export success must wait for the render-delay timer");
   await waitForCondition(() => addonCalls.exportSession + addonCalls.exportSequence === 1, "export button must call a native exporter");
-  assert(alertMessages[alertMessages.length - 1].includes("导出完成"), "export success must show a blocking alert title");
-  assert(alertMessages[alertMessages.length - 1].includes("输出路径："), "export success alert must include the output path");
+  assert.strictEqual(alertMessages.length, alertCountBeforeExportSuccess, "export success must use the compact dialog instead of a blocking alert");
+  assert(document.querySelector(".ok-record-export-success-dialog"), "export success must show the compact dialog");
+  assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "导出完成");
+  assert(document.querySelector(".ok-record-export-notice-body").textContent.includes("输出路径："), "export details must remain copyable in the notice");
+  document.querySelector(".ok-record-export-success-ok").dispatchEvent(new MockEvent("click"));
+  await flushMicrotasks();
 
   failExportSession = true;
   exportButton.dispatchEvent(new MockEvent("click"));
@@ -1045,6 +1195,7 @@ async function run() {
   await waitForCondition(() => addonCalls.exportSession + addonCalls.exportSequence === 2, "export button must call a native exporter again for failure coverage");
   assert(alertMessages[alertMessages.length - 1].includes("导出失败"), "export failure must show a blocking alert title");
   assert(alertMessages[alertMessages.length - 1].includes("forced export failure"), "export failure alert must include the native error details");
+  assert(alertMessages[alertMessages.length - 1].includes("test/recovery/export-tail-1"), "export failure after native tail isolation must show the preserved originals path");
 
   failExportSession = false;
   recordingButton.dispatchEvent(new MockEvent("click"));
@@ -1111,10 +1262,293 @@ async function run() {
   await waitForCondition(() => recordingButton.querySelector(".ok-record-button-label").textContent === "开始录制", "closing the locked document while another document is active must end recording");
   assert.strictEqual(alertMessages.length, alertCountBeforeAwayClose, "closing the locked document while away must not show a failure alert");
 
+  const selectedProjectRoot = path.join(repoRoot, "tests", "out", "selected-recording");
+  const selectedRecordingsRoot = path.join(selectedProjectRoot, "延时录制_Recordings");
+  inspectionOverride = { kind: "managed", outputDir: selectedProjectRoot };
+  scanOverride = { activeSession: {
+    sessionId: "Timeline", frameCount: 3, sessionPath: selectedRecordingsRoot,
+    framesPath: path.join(selectedRecordingsRoot, "frames"),
+    aspectRatioConsistent: true, exportFrameMetadataConsistent: true,
+  } };
+  for (const selectedPath of [selectedProjectRoot, selectedRecordingsRoot, path.join(selectedRecordingsRoot, "frames")]) {
+    const beforeRecordingScans = addonCalls.scanRecordings;
+    const beforeSequenceScans = addonCalls.scanSequence;
+    folderSelections.push({ isFolder: true, name: path.basename(selectedPath), nativePath: selectedPath });
+    assert.strictEqual(await sandbox.chooseExportSequenceDir(), selectedPath);
+    assert.strictEqual(addonCalls.inspections[addonCalls.inspections.length - 1].selectedPath, selectedPath);
+    assert.strictEqual(addonCalls.scanRecordings, beforeRecordingScans + 1, "each managed root form must use native timeline recovery");
+    assert.strictEqual(addonCalls.recordingScans[addonCalls.recordingScans.length - 1].outputDir, selectedProjectRoot);
+    assert.strictEqual(addonCalls.scanSequence, beforeSequenceScans, "a managed project must not bypass metadata through sequence scanning");
+  }
+  assert.strictEqual(useCurrentTimelineButton.parentNode.style.display, "", "selected external source must expose the current timeline action");
+  assert.strictEqual(sandbox.getExportFolderPath(), path.join(selectedRecordingsRoot, "exports"));
+  timers.length = 0;
+  const selectedTimelineExport = sandbox.exportSession();
+  await runNextTimer("managed timeline export must wait for panel paint");
+  await selectedTimelineExport;
+  assert.strictEqual(addonCalls.sessionExports[addonCalls.sessionExports.length - 1].outputDir, selectedProjectRoot);
+  assert.strictEqual(addonCalls.sessionExports[addonCalls.sessionExports.length - 1].sessionId, "Timeline");
+  document.querySelector(".ok-record-export-success-ok").dispatchEvent(new MockEvent("click"));
+  await flushMicrotasks();
+
+  inspectionOverride = null;
+  scanOverride = null;
+  const ordinarySequence = path.join(repoRoot, "tests", "out", "ordinary-images");
+  sequenceScanOverride = { frameCount: 2, firstFramePath: path.join(ordinarySequence, "frame_1.png"), lastFramePath: path.join(ordinarySequence, "frame_2.png") };
+  const beforeOrdinaryRecordingScans = addonCalls.scanRecordings;
+  folderSelections.push({ isFolder: true, name: "ordinary-images", nativePath: ordinarySequence });
+  await sandbox.chooseExportSequenceDir();
+  assert.strictEqual(addonCalls.scanRecordings, beforeOrdinaryRecordingScans, "ordinary images must not enter the timeline recovery path");
+  assert.strictEqual(addonCalls.sequenceScans[addonCalls.sequenceScans.length - 1].framesDir, ordinarySequence);
+  assert.strictEqual(sandbox.getExportFolderPath(), path.join(ordinarySequence, "exports"));
+  timers.length = 0;
+  const ordinaryExport = sandbox.exportSession();
+  await runNextTimer("ordinary image export must wait for panel paint");
+  await ordinaryExport;
+  assert.strictEqual(addonCalls.sequenceExports[addonCalls.sequenceExports.length - 1].framesDir, ordinarySequence);
+  document.querySelector(".ok-record-export-success-ok").dispatchEvent(new MockEvent("click"));
+  await flushMicrotasks();
+
+  inspectionOverride = { kind: "ambiguous", reason: "invalid sidecar" };
+  const beforeAmbiguousScans = addonCalls.scanRecordings + addonCalls.scanSequence;
+  folderSelections.push({ isFolder: true, name: "damaged-project", nativePath: path.join(repoRoot, "tests", "out", "damaged-project") });
+  await assert.rejects(sandbox.chooseExportSequenceDir(), /元数据无法确认/);
+  assert.strictEqual(addonCalls.scanRecordings + addonCalls.scanSequence, beforeAmbiguousScans, "ambiguous project data must not be scanned or recovered");
+  assert.strictEqual(sandbox.getExportFolderPath(), path.join(ordinarySequence, "exports"), "failed selection must keep the previous valid source");
+
+  inspectionOverride = null;
+  sequenceScanOverride = null;
+  await sandbox.restoreExportSourceState();
+  assert.strictEqual(exportButton.disabled, true, "stale external source must not silently export the current recording");
+  assert.strictEqual(useCurrentTimelineButton.parentNode.style.display, "", "stale source must keep the explicit return action available");
+  assert(document.querySelector(".ok-record-export-notice-body").textContent.includes("保存的导出源没有可导出的完整帧"));
+  sandbox.useCurrentRecordingTimeline();
+  assert.strictEqual(useCurrentTimelineButton.parentNode.style.display, "none");
+  assert.strictEqual(exportButton.disabled, false, "explicit return must restore export from the current recording");
+  assert.strictEqual(sandbox.getExportFolderPath(), path.join(writeFrameOutputDirs[writeFrameOutputDirs.length - 1], "延时录制_Recordings", "exports"));
+
+  // An unsupported host response must be rejected before getData, not after
+  // handing CMYK/HDR data to the native writer. Verify disposal on both paths.
+  const originalGetPixels = photoshopMock.imaging.getPixels;
+  for (const imageSpec of [
+    { colorSpace: { code: "1000", number: 1000 }, pixelFormat: { code: "1000", number: 1000 }, components: 0, componentSize: 8 },
+    { colorSpace: "CMYK", pixelFormat: "CMYK", components: 4, componentSize: 8 },
+    { colorSpace: "RGB", pixelFormat: "RGB", components: 3, componentSize: 32 },
+    { colorSpace: "RGB", pixelFormat: "RGBA", components: 3, componentSize: 8 },
+    { colorSpace: "RGB", pixelFormat: "RGB", components: 3, componentSize: 8 },
+    { colorSpace: "RGB", pixelFormat: "RGBA", components: 4, componentSize: 8 },
+    { colorSpace: "RGB", pixelFormat: "RGBA", components: 4, componentSize: 16 },
+  ]) {
+    let dataRead = false;
+    let disposed = false;
+    const valid = imageSpec.colorSpace === "RGB" && [8, 16].includes(imageSpec.componentSize) &&
+      (imageSpec.pixelFormat === "RGB" || imageSpec.components === 4);
+    photoshopMock.imaging.getPixels = async (options) => {
+      assert.strictEqual(options.documentID, 37, "snapshot conversion must retain the locked source id");
+      assert.strictEqual(options.colorSpace, "RGB");
+      assert.strictEqual(options.componentSize, -1);
+      if (valid) {
+        assert.strictEqual(options.targetSize.width, 128, "recording retains the requested scaling");
+      } else {
+        assert.strictEqual(options.targetSize, undefined, "full-size manual sampling remains unscaled");
+      }
+      return { sourceBounds: {}, imageData: {
+        ...imageSpec, width: 2, height: 2, colorProfile: "test-profile",
+        async getData(options) {
+          dataRead = true;
+          assert.strictEqual(options.fullRange, false, "16-bit normalization must use the documented 0..32768 range");
+          return imageSpec.componentSize === 16 ? new Uint16Array(4 * imageSpec.components).fill(16384) : new Uint8Array(4 * imageSpec.components);
+        },
+        dispose() { disposed = true; },
+      } };
+    };
+    const capture = sandbox.captureCompositeForFrameRead({}, { documentID: 37, targetWidth: valid ? 128 : 0 });
+    if (valid) {
+      const result = await capture;
+      assert.strictEqual(result.metadata.colorProfile, "test-profile", "preserve the profile reported by Photoshop");
+      assert.strictEqual(result.metadata.byteLength, 4 * imageSpec.components);
+      assert.strictEqual(result.metadata.componentSize, 8, "native writer always receives 8-bit pixels");
+      if (imageSpec.componentSize === 16) {
+        assert.strictEqual(result.pixelData[3], 128, "alpha must be quantized along with color, not removed");
+      }
+      assert(dataRead, "valid RGB/RGBA data must be read");
+    } else {
+      await assert.rejects(capture, /8\/16 位 RGB/);
+      assert.strictEqual(dataRead, false, "invalid image data must not reach the potentially unsafe getData call");
+    }
+    assert(disposed, "all image data handles must be disposed, including rejected formats");
+  }
+  photoshopMock.imaging.getPixels = originalGetPixels;
+  for (const stage of ["getPixels", "getData"]) {
+    const failure = Object.assign(new Error("无法使用画笔工具，^0。"), { number: 1000 });
+    let disposed = false;
+    photoshopMock.imaging.getPixels = async () => {
+      if (stage === "getPixels") throw failure;
+      return { imageData: { colorSpace: "RGB", pixelFormat: "RGB", components: 3, componentSize: 8,
+        async getData() { throw failure; }, dispose() { disposed = true; } } };
+    };
+    await assert.rejects(sandbox.captureCompositeForFrameRead({}, {}), (error) =>
+      error === failure && error.okRecordCaptureStage === stage && error.number === 1000);
+    assert.strictEqual(disposed, stage === "getData");
+  }
+  photoshopMock.imaging.getPixels = originalGetPixels;
+  const source16 = new Uint16Array([0, 128, 8192, 16384, 32767, 32768, 65535]);
+  assert.deepStrictEqual(Array.from(sandbox.normalizeFrameCapturePixels(source16, 16)), [0, 1, 64, 128, 255, 255, 255]);
+  assert.strictEqual(source16[3], 16384, "normalization must not rewrite the source buffer");
+
+  // Exercise the scheduled owner, not just the read helper: fatal reads and
+  // disk failures must stop, preserve the original error, and persist a report.
+  photoshopMock.app.activeDocument = recordingDocument;
+  openDocumentIds.add(recordingDocument.id);
+  for (const stage of ["getPixels", "native-write"]) {
+    const failure = Object.assign(new Error(stage === "getPixels" ? "无法使用画笔工具，^0。" : "disk write failure"), { number: stage === "getPixels" ? 1000 : 9 });
+    const beforeWrites = writeFrameCount;
+    const beforeLogs = captureFailureRecords.length;
+    const beforeAlerts = alertMessages.length;
+    if (stage === "getPixels") photoshopMock.imaging.getPixels = async () => { throw failure; };
+    else writeFrameFailure = failure;
+    await assert.rejects(sandbox.startRecording(), (error) => error === failure);
+    assert.strictEqual(writeFrameCount, beforeWrites, "failed captures cannot commit a frame");
+    assert.strictEqual(captureFailureRecords.length, beforeLogs + 1, "scheduled fatal failures must persist a diagnostic");
+    const diagnostic = captureFailureRecords[captureFailureRecords.length - 1];
+    assert.strictEqual(diagnostic.stage, stage);
+    assert.strictEqual(diagnostic.targetWidth, 1920, "scheduled capture diagnostics must retain the actual panel resolution");
+    assert.strictEqual(diagnostic.error.number, failure.number);
+    assert(diagnostic.error.message.includes(failure.message));
+    assert.strictEqual(alertMessages.length, beforeAlerts + 1, "initial capture failure must have one blocking alert owner");
+    assert(alertMessages[alertMessages.length - 1].includes("capture-failure.json"), "the only failure alert must include the diagnostic path");
+    assert(document.querySelector(".ok-record-export-notice-body").textContent.includes("capture-failure.json"), "copyable failure details must retain the diagnostic path");
+    assert.strictEqual(sandbox.isRecordingActiveOrPendingPause(), false, "fatal failures must stop recording instead of being deferred");
+    writeFrameFailure = null;
+    photoshopMock.imaging.getPixels = originalGetPixels;
+  }
+  const source8 = new Uint8Array([0, 127, 255]);
+  scanOverride = { recoveredTailFrameCount: 1, recoveryDirectory: "test/recovery/tail-1" };
+  await sandbox.scanRecordingSessionsForOutputRoot("test");
+  assert(document.querySelector(".ok-record-export-notice-body").textContent.includes("test/recovery/tail-1"), "recovery must visibly disclose preserved originals");
+  scanOverride = { hasInvalidSessions: true, invalidSessions: [{ error: "middle frame damaged" }] };
+  await assert.rejects(sandbox.scanRecordingSessionsForOutputRoot("test"), /middle frame damaged/);
+  scanOverride = null;
+  assert.strictEqual(sandbox.normalizeFrameCapturePixels(source8, 8), source8, "8-bit snapshots must not incur an extra copy");
+
   entrypoints.panels.okRecordPanel.show();
   await flushMicrotasks();
   assert.strictEqual(document.querySelectorAll(".ok-record-panel").length, 1, "panel show must rerender one root panel");
   assert.strictEqual(fetchCalls.length, 1, "panel show must not refetch after a newer update was already found");
+
+  sandbox.setRecorderState({
+    state: "Idle",
+    exportSourceDir: path.join(repoRoot, "tests", "out", "ordinary-images"),
+    exportSourceKind: "directory",
+    exportSourceFrameCount: 2,
+    lastExportStatus: "Idle",
+  });
+  sandbox.updateControlState();
+  const scansBeforeLiveExport = addonCalls.scanRecordings + addonCalls.scanSequence;
+  exportCompletionGate = deferred();
+  exportProgress = { schema: "ok-record.export-task-progress.v1", phase: "preparing", elapsedSeconds: 3, progressPercent: 0 };
+  timers.length = 0;
+  const exportCallsBeforeLiveExport = addonCalls.exportSession + addonCalls.exportSequence;
+  const liveExport = sandbox.exportSession();
+  await runNextTimer("live export must wait for panel paint");
+  await waitForCondition(() => addonCalls.exportSession + addonCalls.exportSequence === exportCallsBeforeLiveExport + 1, "live export must start native work");
+  const exportPoll = intervals.find((interval) => interval.active && interval.delay === 250);
+  assert(exportPoll, "progress polling must exist only for the active export");
+  exportPoll.callback();
+  await flushMicrotasks();
+  assert(document.querySelector(".ok-record-export-progress-label").textContent.includes("正在准备"));
+  assert(document.querySelector(".ok-record-export-progress-label").textContent.includes("0:03"), "preparation must show native elapsed time");
+  assert.strictEqual(document.querySelector(".ok-record-export-progress-track").getAttribute("aria-valuenow"), null, "preparation cannot invent a numeric percentage");
+
+  exportProgress = { schema: "ok-record.export-task-progress.v1", phase: "encoding", elapsedSeconds: 9, progressPercent: 42, progressParsed: true };
+  exportPoll.callback();
+  await flushMicrotasks();
+  assert(document.querySelector(".ok-record-export-progress-label").textContent.includes("42%"), "encoding must show native progress");
+  entrypoints.panels.okRecordPanel.hide();
+  entrypoints.panels.okRecordPanel.show();
+  await flushMicrotasks();
+  assert.strictEqual(addonCalls.scanRecordings + addonCalls.scanSequence, scansBeforeLiveExport, "showing an active export must not rescan or restore storage");
+  assert(document.querySelector(".ok-record-export-progress-label").textContent.includes("42%"), "showing the panel must restore the active job view");
+  await assert.rejects(sandbox.exportSession(), /导出已在运行/, "duplicate export must not replace the active job");
+  assert.strictEqual(document.querySelector(".ok-record-export-progress-track").getAttribute("aria-valuenow"), "42");
+
+  exportProgress = { schema: "ok-record.export-task-progress.v1", phase: "finishing", elapsedSeconds: 12, progressPercent: 99, progressParsed: true };
+  exportPoll.callback();
+  await flushMicrotasks();
+  assert(document.querySelector(".ok-record-export-progress-label").textContent.includes("正在保存视频"));
+  assert.strictEqual(document.querySelector(".ok-record-export-progress-track").getAttribute("aria-valuenow"), "99", "published completion is the only 100% state");
+  exportCompletionGate.resolve();
+  const completedLiveExport = await liveExport;
+  exportCompletionGate = null;
+  assert.strictEqual(exportPoll.active, false, "export progress polling must stop after publication");
+  assert.strictEqual(document.querySelector(".ok-record-export-progress-track").getAttribute("aria-valuenow"), "100");
+  assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "导出完成", "completion details remain visible after panel remount");
+
+  sandbox.setRecorderState({ exportSourceDir: path.join(repoRoot, "tests", "out", "different-images") });
+  openPathFailure = new Error("folder open failed");
+  document.querySelector(".ok-record-export-success-open").dispatchEvent(new MockEvent("click"));
+  await flushMicrotasks();
+  assert.strictEqual(openPathCalls[openPathCalls.length - 1].openPath, path.dirname(completedLiveExport.outputPath), "dialog Open must use the published output path even after source selection changes");
+  assert.strictEqual(sandbox.getExportButtonViewState().labelText, "导出视频（成功）", "folder errors must not reclassify the completed export");
+  assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "导出完成", "folder errors must keep the completion details visible");
+  assert(alertMessages[alertMessages.length - 1].includes("打开导出目录失败"), "folder errors must be reported separately");
+  openPathFailure = null;
+  sandbox.setRecorderState({ exportSourceDir: "", exportSourceKind: "", exportSourceFrameCount: 0 });
+
+  // A successful step scan must not erase a failed recording restore at panel startup.
+  const recordingScansBeforeRestore = addonCalls.scanRecordings;
+  const stepScansBeforeRestore = addonCalls.scanSequence;
+  scanOverride = { hasInvalidSessions: true, invalidSessions: [{ error: "middle frame damaged at frame_000002" }] };
+  entrypoints.panels.okRecordPanel.show();
+  entrypoints.panels.okRecordPanel.show();
+  await waitForCondition(() => addonCalls.scanRecordings > recordingScansBeforeRestore, "panel remount must check the recording timeline");
+  await flushMicrotasks();
+  assert.strictEqual(addonCalls.scanSequence, stepScansBeforeRestore + 1, "overlapping panel show calls must share one step restore");
+  assert.strictEqual(addonCalls.scanRecordings, recordingScansBeforeRestore + 1, "overlapping panel show calls must share one timeline restore");
+  const restoredRecordingButton = document.querySelector(".ok-record-record-status-button");
+  const restoredRecordingLabel = restoredRecordingButton.querySelector(".ok-record-record-text") ||
+    restoredRecordingButton.querySelector(".ok-record-button-label");
+  assert.strictEqual(restoredRecordingLabel.textContent, "录制失败", "a later successful step restore must preserve the recording error state");
+  assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "录制时间线恢复失败");
+  assert(document.querySelector(".ok-record-export-notice-body").value.includes("middle frame damaged at frame_000002"), "damaged timeline details must remain copyable after startup restore");
+  scanOverride = null;
+
+  sequenceScanFailure = new Error("step directory unreadable");
+  const recordingScansBeforeStepFailure = addonCalls.scanRecordings;
+  entrypoints.panels.okRecordPanel.show();
+  await waitForCondition(() => addonCalls.scanRecordings > recordingScansBeforeStepFailure, "timeline restore must finish after the failed step restore");
+  await flushMicrotasks();
+  assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "步骤图恢复失败");
+  assert(document.querySelector(".ok-record-export-notice-body").value.includes("step directory unreadable"), "step restore details must remain copyable after a successful timeline restore");
+  sequenceScanFailure = null;
+
+  sandbox.setRecorderState({ exportSourceDir: path.join(repoRoot, "tests", "out", "ordinary-images") });
+  const recordingScansBeforeSourceFailure = addonCalls.scanRecordings;
+  entrypoints.panels.okRecordPanel.show();
+  await waitForCondition(() => addonCalls.scanRecordings > recordingScansBeforeSourceFailure, "timeline restore must finish after the failed export-source restore");
+  await flushMicrotasks();
+  assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "导出源无法使用");
+  assert(document.querySelector(".ok-record-export-notice-body").value.includes("保存的导出源没有可导出的完整帧"), "source restore details must remain copyable after a successful timeline restore");
+  sandbox.setRecorderState({
+    state: "Idle", lastError: "", exportSourceDir: path.join(repoRoot, "tests", "out", "ordinary-images"),
+    exportSourceKind: "directory", exportSourceFrameCount: 2,
+  });
+  sandbox.updateControlState();
+
+  exportCompletionGate = deferred();
+  timers.length = 0;
+  const cancelledExport = sandbox.exportSession();
+  await runNextTimer("disposable export must wait for panel paint");
+  await waitForCondition(() => addonCalls.exportSession + addonCalls.exportSequence === exportCallsBeforeLiveExport + 2, "disposable export must reach native");
+  const progressReadsBeforeDisposal = addonCalls.exportProgress;
+  await entrypoints.panels.okRecordPanel.destroy();
+  await cancelledExport;
+  assert.strictEqual(addonCalls.cancelExport, 1, "disposal must request native cancellation");
+  assert.strictEqual(exportPoll.active, false);
+  exportPoll.callback();
+  await flushMicrotasks();
+  assert.strictEqual(addonCalls.exportProgress, progressReadsBeforeDisposal, "late progress callbacks must not read disposed native state");
+  assert.strictEqual(document.querySelector(".ok-record-export-success-dialog"), null, "cancelled export must not show a completion dialog after disposal");
 }
 
 run().catch((error) => {

@@ -77,6 +77,22 @@ try {
         node "tests\recorder-scheduler.test.js"
     }
 
+    Invoke-Step "Capture failure log" {
+        node "tests\capture-failure-log.test.js"
+    }
+
+    Invoke-Step "Release package boundary" {
+        node "tests\release-package.test.js"
+    }
+
+    Invoke-Step "Windows user package" {
+        & ".\tests\user-package.test.ps1"
+    }
+
+    Invoke-Step "Windows diagnostics" {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\tests\windows-diagnostics.test.ps1"
+    }
+
     Invoke-Step "Domain: export profile" {
         node "tests\export-profile.test.js"
     }
@@ -113,6 +129,18 @@ try {
         & ".\tools\test-native-export-runner.ps1"
     }
 
+    Invoke-Step "Native export task" {
+        if ($HybridSdkPath) {
+            & ".\tools\test-native-export-task.ps1" -HybridSdkPath $HybridSdkPath
+        } else {
+            & ".\tools\test-native-export-task.ps1"
+        }
+    }
+
+    Invoke-Step "Native export cancellation" {
+        & ".\tools\test-native-export-cancel.ps1"
+    }
+
     Invoke-Step "Native Release build" {
         if ($HybridSdkPath) {
             & ".\tools\build-native.ps1" -HybridSdkPath $HybridSdkPath
@@ -122,7 +150,7 @@ try {
     }
 
     Invoke-Step "Open-source audit" {
-        & ".\tools\open-source-audit.ps1"
+        & ".\tools\open-source-audit.ps1" -PublicUpload
     }
 
     Invoke-Step "Whitespace diff check" {

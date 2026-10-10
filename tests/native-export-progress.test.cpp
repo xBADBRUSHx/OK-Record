@@ -64,6 +64,28 @@ int main() {
     assert(partial.frame == 5);
     assert(CloseEnough(partial.percent, 25.0));
 
+    const ok_record::FfmpegExportProgress unfinishedReport =
+        ok_record::ParseFfmpegProgressText(
+            "frame=5\nfps=12\nprogress=continue\n"
+            "frame=99\nfps=99\nout_time=00:00:09.000000\nprogress=en",
+            10.0,
+            100);
+    assert(unfinishedReport.parsed);
+    assert(unfinishedReport.status == "continue");
+    assert(unfinishedReport.frame == 5);
+    assert(CloseEnough(unfinishedReport.fps, 12.0));
+    assert(CloseEnough(unfinishedReport.percent, 5.0));
+
+    const ok_record::FfmpegExportProgress noCrossReportFields =
+        ok_record::ParseFfmpegProgressText(
+            "frame=5\nfps=12\nprogress=continue\n"
+            "frame=8\nprogress=continue\n",
+            0.0,
+            10);
+    assert(noCrossReportFields.frame == 8);
+    assert(CloseEnough(noCrossReportFields.fps, 0.0));
+    assert(CloseEnough(noCrossReportFields.percent, 80.0));
+
     const ok_record::FfmpegExportProgress malformedNumeric =
         ok_record::ParseFfmpegProgressText(
             "frame=5junk\n"
@@ -95,6 +117,24 @@ int main() {
     assert(fromFile.parsed);
     assert(fromFile.status == "end");
     assert(CloseEnough(fromFile.percent, 100.0));
+
+    std::string largeProgressText;
+    for (uint32_t frame = 1; frame <= 200; ++frame) {
+        largeProgressText += "frame=" + std::to_string(frame) +
+            "\nfps=30\ntotal_size=123456\nout_time=00:00:01.000000\n"
+            "bitrate=256.0kbits/s\nspeed=1.0x\nprogress=continue\n";
+    }
+    largeProgressText += "frame=999\nfps=99\nprogress=";
+    assert(largeProgressText.size() > 8192);
+    WriteText(fixturePath, largeProgressText);
+    const ok_record::FfmpegExportProgress fromLargeFile =
+        ok_record::ParseFfmpegProgressFile(fixturePath, 10.0, 200);
+    fs::remove(fixturePath);
+    assert(fromLargeFile.parsed);
+    assert(fromLargeFile.status == "continue");
+    assert(fromLargeFile.frame == 200);
+    assert(CloseEnough(fromLargeFile.fps, 30.0));
+    assert(CloseEnough(fromLargeFile.percent, 10.0));
 
     std::cout << "native export progress tests passed\n";
     return 0;

@@ -50,34 +50,6 @@ function Get-GitText {
     return $DefaultValue
 }
 
-function Assert-ChildPath {
-    param(
-        [string]$ParentPath,
-        [string]$ChildPath
-    )
-
-    $parentFull = [System.IO.Path]::GetFullPath($ParentPath).TrimEnd("\", "/")
-    $childFull = [System.IO.Path]::GetFullPath($ChildPath)
-    $prefix = $parentFull + [System.IO.Path]::DirectorySeparatorChar
-    if (-not $childFull.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to operate outside output root: $childFull"
-    }
-}
-
-function Assert-ValidPackageFileName {
-    param(
-        [string]$Name
-    )
-
-    if ([string]::IsNullOrWhiteSpace($Name)) {
-        throw "Package name is empty."
-    }
-
-    if ($Name.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) {
-        throw "Package name contains characters that are invalid in file names: $Name"
-    }
-}
-
 function ConvertTo-ReleaseRelativePath {
     param(
         [string]$RelativePath
@@ -177,12 +149,14 @@ function Copy-BundledFfmpeg {
         (Join-Path $sourceParent "COPYING.LGPLv3")
     )
 
-    foreach ($licensePath in ($licenseCandidates | Sort-Object -Unique)) {
-        if (Test-Path -LiteralPath $licensePath -PathType Leaf) {
-            $relativePath = Join-Path $licenseDirRelative (Split-Path -Leaf $licensePath)
-            Copy-Item -LiteralPath $licensePath -Destination (Join-Path $DestinationRoot $relativePath) -Force
-            $relativeFiles += $relativePath
-        }
+    $licensePaths = @($licenseCandidates | Sort-Object -Unique | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+    if ($licensePaths.Count -eq 0) {
+        throw "Bundled FFmpeg requires a license file beside ffmpeg.exe or in its parent directory: $SourceFfmpegPath"
+    }
+    foreach ($licensePath in $licensePaths) {
+        $relativePath = Join-Path $licenseDirRelative (Split-Path -Leaf $licensePath)
+        Copy-Item -LiteralPath $licensePath -Destination (Join-Path $DestinationRoot $relativePath) -Force
+        $relativeFiles += $relativePath
     }
 
     $versionLines = @(& $sourceItem.FullName -version 2>$null)
@@ -357,7 +331,12 @@ $localVerificationSkipped = [bool]$SkipVerify
 $localVerificationPassed = -not $localVerificationSkipped
 $defaultPackageName = "OK-Record-$PackageVersion-$gitShort"
 $packageName = if ($ReleasePackageName) { $ReleasePackageName } else { $defaultPackageName }
-Assert-ValidPackageFileName -Name $packageName
+if ($packageName -eq "OK-Record_with-ffmpeg" -and -not $BundledFfmpegPath) {
+    throw "OK-Record_with-ffmpeg requires -BundledFfmpegPath."
+}
+if ($packageName -eq "OK-Record" -and $BundledFfmpegPath) {
+    throw "OK-Record is the lightweight package; omit -BundledFfmpegPath."
+}
 $releaseRoot = Join-Path $OutputRoot "release"
 $packageDir = Join-Path $releaseRoot $packageName
 $zipPath = Join-Path $OutputRoot "$packageName.zip"
@@ -366,9 +345,9 @@ $ccxPath = Join-Path $OutputRoot "$packageName.ccx"
 $ccxShaPath = "$ccxPath.sha256"
 $ccxTempPath = "$ccxPath.zip"
 
-$outputFull = [System.IO.Path]::GetFullPath($OutputRoot)
-$packageFull = [System.IO.Path]::GetFullPath($packageDir)
-Assert-ChildPath -ParentPath $outputFull -ChildPath $packageFull
+Invoke-CheckedStep "Release package target" {
+    node (Join-Path $PSScriptRoot "release-package.js") validate-target $OutputRoot $packageDir $packageName
+}
 
 if ($SkipVerify) {
     Invoke-CheckedStep "Native Release build" {
@@ -405,6 +384,7 @@ $pluginPayload = @(
     "domain\recorder-state.js",
     "domain\settings-model.js",
     "services\native-bridge.js",
+    "services\capture-failure-log.js",
     "icons\plugin@1x.png",
     "icons\plugin@2x.png",
     "win\x64\$addonName"
@@ -438,6 +418,10 @@ foreach ($relativePath in $documentationPayload) {
 $releasePayload = @($pluginPayload) + @($documentationPayload)
 $releaseGuideHtmlRelativePath = "OK-Record-User-Guide.html"
 
+Invoke-CheckedStep "Release package target before cleanup" {
+    node (Join-Path $PSScriptRoot "release-package.js") validate-target $OutputRoot $packageDir $packageName
+}
+
 if (Test-Path -LiteralPath $packageDir) {
     Remove-Item -LiteralPath $packageDir -Recurse -Force
 }
@@ -461,6 +445,15 @@ New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
 
 foreach ($relativePath in $pluginPayload) {
     Copy-ReleaseFile -SourceRoot $uxpRoot -RelativePath $relativePath -DestinationRoot $packageDir
+}
+
+# A test candidate can override its install version without changing the public
+# source/update manifest. Keep the CCX identity and release manifest consistent.
+if ([string]$manifest.version -ne $PackageVersion) {
+    $packageManifestPath = Join-Path $packageDir "manifest.json"
+    $packageManifest = Get-Content -LiteralPath $packageManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $packageManifest.version = $PackageVersion
+    $packageManifest | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $packageManifestPath -Encoding UTF8
 }
 
 foreach ($relativePath in $documentationPayload) {

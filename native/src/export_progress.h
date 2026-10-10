@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 
 namespace ok_record {
@@ -20,6 +21,15 @@ struct FfmpegExportProgress {
     std::string bitrate;
     std::string speed;
 };
+
+enum class ExportPhase { Idle, Preparing, Encoding, Finishing };
+
+struct ExportProgress {
+    ExportPhase phase = ExportPhase::Idle;
+    FfmpegExportProgress encoding;
+};
+
+using ExportProgressCallback = std::function<void(const ExportProgress&)>;
 
 FfmpegExportProgress ParseFfmpegProgressText(
     const std::string& text,

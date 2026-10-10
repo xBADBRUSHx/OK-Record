@@ -271,6 +271,76 @@ module.exports = `
     gap: 0;
   }
 
+  .ok-record-export-progress {
+    flex: 0 0 auto;
+    width: 100%;
+    margin-top: 10px;
+  }
+
+  .ok-record-export-progress-label {
+    margin-bottom: 6px;
+    color: #cccccc;
+    font-size: 12px;
+    line-height: 18px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ok-record-export-progress-track {
+    width: 100%;
+    height: 6px;
+    overflow: hidden;
+    border-radius: 3px;
+    background: #3a3a3a;
+  }
+
+  .ok-record-export-progress-fill {
+    width: 0;
+    height: 100%;
+    border-radius: 3px;
+    background: #9db7ff;
+  }
+
+  .ok-record-export-success-dialog {
+    box-sizing: border-box;
+    width: 340px;
+    max-width: 100%;
+    padding: 20px;
+    border: 1px solid rgba(126, 179, 255, 0.68);
+    border-radius: 8px;
+    background: #242424;
+    color: rgba(235, 240, 248, 0.92);
+  }
+
+  .ok-record-export-success-title {
+    margin-bottom: 20px;
+    color: #ffffff;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 22px;
+  }
+
+  .ok-record-export-success-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .ok-record-export-success-actions > * + * {
+    margin-left: 8px;
+  }
+
+  .ok-record-export-success-actions button {
+    min-height: 32px;
+    padding: 5px 12px;
+    border-radius: 6px;
+    font-weight: 700;
+  }
+
+  .ok-record-export-success-open {
+    border-color: rgba(126, 179, 255, 0.74);
+    background: #1f7aff;
+    color: #ffffff;
+  }
+
   .ok-record-export-notice {
     box-sizing: border-box;
     display: none;
@@ -800,6 +870,10 @@ module.exports = `
     max-height: 32px;
     padding: 0 10px;
     line-height: 18px;
+  }
+
+  .ok-record-current-timeline-row {
+    margin-top: 8px;
   }
 
   .ok-record-clear-recording-row {

@@ -1,9 +1,11 @@
 #pragma once
 
 #include "export_progress.h"
+#include "export_cancel.h"
 #include "storage_recovery.h"
 
 #include <cstdint>
+#include <atomic>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -30,6 +32,7 @@ struct ExportFrameSet {
     uint32_t indexDigits = 6;
     std::string sourceType = "timeline";
     fs::path sourcePath;
+    TailRecoveryResult tailRecovery;
 };
 
 struct NativeFfmpegExportRequest {
@@ -59,6 +62,8 @@ fs::path ResolveFfmpegPath();
 std::string BuildExportFilter(const ExportFrameSet& frameSet, uint32_t outputFps);
 NativeFfmpegExportResult RunNativeFfmpegExport(
     const ExportFrameSet& frameSet,
-    const NativeFfmpegExportRequest& request);
+    const NativeFfmpegExportRequest& request,
+    const std::atomic_bool* cancelled = nullptr,
+    const ExportProgressCallback& reportProgress = {});
 
 }  // namespace ok_record

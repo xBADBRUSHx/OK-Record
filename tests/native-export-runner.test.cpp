@@ -200,6 +200,97 @@ void AssertTimelineFrameSetDiscovery(const fs::path& root) {
     assert(!majorityFrameSet.padToOutput);
 }
 
+void AssertTimelineTailRecoveryForExport(const fs::path& root) {
+    using namespace ok_record;
+    const fs::path outputDir = root / "timeline-tail-recovery-export";
+    const fs::path framesDir = GetRecordingsRootPath(PathToUtf8(outputDir)) / "frames";
+    const std::vector<uint8_t> frameBytes = {1, 2, 3, 4, 5, 6};
+    WriteCommittedExportFrame(framesDir, 1, 4, 2, frameBytes);
+    WriteCommittedExportFrame(framesDir, 2, 4, 2, frameBytes);
+    WriteBytes(framesDir / "frame_000002.jpg", {1, 2, 3});
+
+    TimelineExportFrameSetRequest request;
+    request.outputDir = PathToUtf8(outputDir);
+    const ExportFrameSet frameSet = BuildTimelineExportFrameSet(request);
+    assert(frameSet.frames.size() == 1);
+    assert(frameSet.frames.front().frameIndex == 1);
+    assert(frameSet.tailRecovery.frames.size() == 1);
+    assert(frameSet.tailRecovery.frames.front().reason == "frame-size-mismatch");
+    assert(fs::exists(frameSet.tailRecovery.quarantineDir / "frames" / "frame_000002.jpg"));
+    assert(BuildTimelineExportFrameSet(request).tailRecovery.frames.empty());
+}
+
+void AssertTimelineMissingInitialFrameRejected(const fs::path& root) {
+    using namespace ok_record;
+    const fs::path outputDir = root / "timeline-missing-initial";
+    const fs::path recordingsRoot = GetRecordingsRootPath(PathToUtf8(outputDir));
+    const fs::path framesDir = recordingsRoot / "frames";
+    const std::vector<uint8_t> frameBytes = {1, 2, 3, 4, 5, 6};
+    WriteCommittedExportFrame(framesDir, 2, 4, 2, frameBytes);
+    WriteCommittedExportFrame(framesDir, 3, 4, 2, frameBytes);
+    const fs::path retainedImage = framesDir / "frame_000002.jpg";
+    const fs::path retainedMetadata = framesDir / "frame_000002.json";
+    const std::string retainedMetadataJson = ReadText(retainedMetadata);
+    const std::string retainedLastMetadataJson = ReadText(framesDir / "frame_000003.json");
+
+    TimelineExportFrameSetRequest request;
+    request.outputDir = PathToUtf8(outputDir);
+    request.aspectRatioMode = "strict";
+    request.maxWidth = 1920;
+    ExpectThrowsContaining([&] {
+        (void)BuildTimelineExportFrameSet(request);
+    }, "not contiguous at: frame_000002");
+    assert(ReadText(retainedImage) == std::string(frameBytes.begin(), frameBytes.end()));
+    assert(ReadText(retainedMetadata) == retainedMetadataJson);
+    assert(ReadText(framesDir / "frame_000003.jpg") == std::string(frameBytes.begin(), frameBytes.end()));
+    assert(ReadText(framesDir / "frame_000003.json") == retainedLastMetadataJson);
+    assert(!fs::exists(recordingsRoot / "recovery"));
+}
+
+void AssertRecordingProjectInspection(const fs::path& root) {
+    using namespace ok_record;
+    const fs::path outputDir = root / "custom-project-name";
+    const fs::path recordingsRoot = GetRecordingsRootPath(PathToUtf8(outputDir));
+    const fs::path framesDir = recordingsRoot / "frames";
+    WriteCommittedExportFrame(framesDir, 1, 4, 2, {1, 2, 3, 4, 5, 6});
+    for (const fs::path& selected : {outputDir, recordingsRoot, framesDir}) {
+        const RecordingProjectInspection inspection = InspectRecordingProjectPath(selected);
+        assert(inspection.kind == "managed");
+        assert(inspection.outputDir == outputDir);
+        const RecordingProjectInspection trailingSeparator = InspectRecordingProjectPath(selected / "");
+        assert(trailingSeparator.kind == "managed");
+        assert(trailingSeparator.outputDir == outputDir);
+        assert(!fs::exists(recordingsRoot / "recovery"));
+    }
+
+    const fs::path manifestOnlyRoot = root / "manifest-only-project";
+    const fs::path manifestOnlyRecording = GetRecordingsRootPath(PathToUtf8(manifestOnlyRoot));
+    fs::create_directories(manifestOnlyRecording);
+    WriteText(manifestOnlyRecording / "manifest.json",
+        "{\"schema\":\"ok-record.manifest.v1\",\"sessionId\":\"Timeline\","
+        "\"frames\":[{\"metadata\":{\"future\":[1,{\"ok\":true}]}}]}");
+    assert(InspectRecordingProjectPath(manifestOnlyRoot).kind == "managed");
+
+    const fs::path ordinaryDir = root / "ordinary-images";
+    fs::create_directories(ordinaryDir);
+    WriteBytes(ordinaryDir / "frame_000001.jpg", {1, 2, 3});
+    assert(InspectRecordingProjectPath(ordinaryDir).kind == "ordinary");
+
+    const fs::path ambiguousRoot = root / "ambiguous-project";
+    const fs::path ambiguousRecording = GetRecordingsRootPath(PathToUtf8(ambiguousRoot));
+    fs::create_directories(ambiguousRecording / "frames");
+    WriteBytes(ambiguousRecording / "frames" / "frame_000001.jpg", {1, 2, 3});
+    WriteText(ambiguousRecording / "frames" / "frame_000001.json", "{\"schema\":\"ok-record.frame.v1\",}");
+    assert(InspectRecordingProjectPath(ambiguousRoot).kind == "ambiguous");
+    assert(!fs::exists(ambiguousRecording / "recovery"));
+
+    fs::create_directories(recordingsRoot / "recovery");
+    WriteText(recordingsRoot / "recovery" / "clear-in-progress.txt", "ok-record.clear-in-progress.v1\n");
+    const RecordingProjectInspection clearing = InspectRecordingProjectPath(framesDir);
+    assert(clearing.kind == "ambiguous");
+    assert(clearing.reason.find("retry clear_recording") != std::string::npos);
+}
+
 void AssertSequenceFrameSetDiscovery(const fs::path& root) {
     using namespace ok_record;
 
@@ -405,6 +496,9 @@ int main() {
         assert(ResolveBundledFfmpegPathFromModulePath(root / "missing" / "win" / "x64" / "ok-record-addon.uxpaddon").empty());
 
         AssertTimelineFrameSetDiscovery(root);
+        AssertTimelineTailRecoveryForExport(root);
+        AssertTimelineMissingInitialFrameRejected(root);
+        AssertRecordingProjectInspection(root);
         AssertSequenceFrameSetDiscovery(root);
 
         const fs::path ffmpegPath = ResolveFfmpegPath();

@@ -11,7 +11,6 @@ const manifest = readJson("uxp/manifest.json");
 const updateManifest = readJson("docs/update.json");
 const readme = readText("README.md");
 const readmeEnglish = readText("README.en.md");
-const agentsDocs = readText("AGENTS.md");
 const contributingDocs = readText("CONTRIBUTING.md");
 const uxpMain = readText("uxp/main.js");
 const panelViewModule = readText("uxp/panel-view.js");
@@ -23,14 +22,10 @@ const pathPolicyModule = readText("uxp/domain/path-policy.js");
 const recordingContextModule = readText("uxp/domain/recording-context.js");
 const localDocumentation = readText("docs/index.html");
 const architectureDocs = readText("Architecture.md");
-const scopedDocumentationIndex = readText("docs/README.md");
-const scopedChineseDocumentationIndex = readText("docs/zh-CN/README.md");
 const securityPolicy = readText("SECURITY.md");
 const packageInstallNotes = readText("packaging/INSTALL.md");
 const releaseNotes = readText("packaging/RELEASE_NOTES.md");
 const runtimeSmokeChecklist = readText("packaging/RUNTIME_SMOKE_CHECKLIST.md");
-const macBuildDocs = readText("docs/mac-build.md");
-const macBuildChineseDocs = readText("docs/zh-CN/mac-build.md");
 const recorderSchedulerModule = readText("uxp/recorder-scheduler.js");
 const nativeModule = readText("native/src/module.cpp");
 const nativeExportFrameSetHeader = readText("native/src/export_frame_set.h");
@@ -430,7 +425,7 @@ assert(
 );
 const chooseExportSequenceDirBody = uxpMain.slice(
   uxpMain.indexOf("async function chooseExportSequenceDir"),
-  uxpMain.indexOf("async function runScheduledCapture"),
+  uxpMain.indexOf("function useCurrentRecordingTimeline"),
 );
 const openExportFolderBody = uxpMain.slice(
   uxpMain.indexOf("async function openExportFolder"),
@@ -482,14 +477,11 @@ assert(!uxpMain.includes("pathPolicy.buildUniqueRecordSessionId"), "UXP must not
 assert(!uxpMain.includes("forceNewSessionOnNextCapture"), "UXP start recording must append to the document timeline instead of forcing a new Record directory");
 assert(uxpMain.includes('sessionId: RECORDING_TIMELINE_ID'), "UXP must use one stable recording timeline id");
 assert(!uxpMain.includes("session_${formatTimestampForId(now)}_${now.getTime()}"), "UXP must not create user-visible session_ timestamp directories");
-assert(uxpMain.includes("resolveExportSequenceSelection"), "UXP export source picker must normalize recording-root/session selections before export");
-assert(uxpMain.includes('candidateFrameDirs.push(pathPolicy.joinNativePath(nativePath, "frames"))'), "UXP export source picker must resolve recording roots to their timeline frames directory");
-assert(uxpMain.includes("scanRecordingSessionsForOutputRoot"), "UXP export source picker must use native recording recovery when a recording root is selected");
-assert(uxpMain.includes('exportSourceDir: ""'), "UXP export source picker must clear stale export sources after an invalid selected folder");
-assert(
-  /if \(nativePath\) \{\s*queuePersistPanelSettings\(\);\s*\}/.test(chooseExportSequenceDirBody),
-  "UXP export source picker must persist stale export-source clearing after an invalid selected folder",
-);
+assert(uxpMain.includes("resolveExportSequenceSelection"), "UXP export source picker must classify selected paths before export");
+assert(uxpMain.includes("nativeBridge.inspectRecordingProject"), "UXP export source picker must inspect recording metadata before choosing a reader");
+assert(uxpMain.includes("scanRecordingSessionsForOutputRoot(inspection.outputDir)"), "managed export sources must use native timeline recovery");
+assert(uxpMain.includes("function useCurrentRecordingTimeline()"), "UXP must expose an explicit action to leave an external export source");
+assert(!chooseExportSequenceDirBody.includes('exportSourceDir: ""'), "invalid export source selection must preserve the previous source");
 assert(!uxpMain.includes("handleMaxWidthChange"), "UXP panel must not keep a manual max-width change handler");
 assert(!uxpMain.includes("CUSTOM_CAPTURE_RESOLUTION_PRESET_ID"), "UXP resolution presets must not expose a custom width option");
 assert(uxpMain.includes("CAPTURE_RESOLUTION_PRESET_LABELS"), "UXP panel must own resolution preset display labels");
@@ -551,18 +543,14 @@ assert(nativeExportFrameSetModule.includes("BuildTimelineExportFrameSet"), "nati
 assert(nativeExportFrameSetModule.includes("BuildSequenceExportFrameSet"), "native export frame-set owner must build directory frame sets");
 assert(nativeExportRunnerModule.includes("RunNativeFfmpegExport"), "native export must route timeline and directory exports through one FFmpeg runner");
 assert(nativeModule.includes("CreateNativeExportResultValue"), "native export must map FFmpeg runner results through one result builder");
-assert(nativeModule.includes("const ExportFrameSet frameSet = BuildTimelineExportFrameSet(frameSetRequest);"), "native timeline export must route through the frame-set discovery owner");
-assert(nativeModule.includes("const ExportFrameSet frameSet = BuildSequenceExportFrameSet(frameSetRequest);"), "native directory export must route through the frame-set discovery owner");
+assert(nativeModule.includes("BuildTimelineExportFrameSet(frameSetRequest, tailRecovery.get(), &cancelled)"), "native timeline export must route through frame-set discovery with tail recovery and cancellation");
+assert(nativeModule.includes("BuildSequenceExportFrameSet(frameSetRequest, &cancelled)"), "native directory export must route through cancellable frame-set discovery");
 assert.strictEqual(
-  (nativeExportRunnerModule.match(/RunProcessToLog\(ffmpegPath, command, logPath\)/g) || []).length,
+  (nativeExportRunnerModule.match(/RunProcessToLog\(ffmpegPath, command, logPath, cancelled,/g) || []).length,
   1,
   "native export must run FFmpeg from one shared runner",
 );
-assert.strictEqual(
-  (nativeExportRunnerModule.match(/ParseFfmpegProgressFile\(/g) || []).length,
-  1,
-  "native export must parse FFmpeg progress from one shared runner",
-);
+assert(nativeExportRunnerModule.includes("ParseFfmpegProgressFile("), "native export must parse FFmpeg progress through the progress owner");
 assert(uxpMain.includes("readExportProfileFromPanel"), "UXP must read export profile settings from the panel");
 assert(uxpMain.includes("exportProfileModel.createExportProfile"), "UXP must normalize export settings through the export-profile domain");
 assert(uxpMain.includes("targetDurationSeconds: exportProfile.durationSeconds"), "UXP must pass target video duration to native export");
@@ -633,7 +621,7 @@ assert(localDocumentation.includes("需要让增量 PSD/PSB 续写旧项目时")
 assert(localDocumentation.includes("录制失败、手动采样失败、导出完成或导出失败时，插件会弹出提醒窗口。"), "local documentation must describe blocking dialogs for important results");
 assert(localDocumentation.includes("暂停录制后可以点击"), "local documentation must describe choosing the OK-Record save folder while paused");
 assert(localDocumentation.includes("正在录制或正在写入时不能切换保存目录。"), "local documentation must describe when the save folder cannot be changed");
-assert(localDocumentation.includes("导出完成或导出失败都会弹出提醒窗口。"), "local documentation must describe export completion and failure dialogs");
+assert(localDocumentation.includes("显示 100% 时，视频已保存完成。完成后点击“打开导出目录”查看视频，或点击“确定”关闭提示。"), "local documentation must explain completed progress and the export success dialog actions");
 assert(!localDocumentation.includes("如果 Photoshop 文档也还没有保存，录制文件会放到 OK-Record 的默认路径。"), "local documentation must not describe plugin-data recording fallback for unsaved documents");
 assert(localDocumentation.includes("A saved PSD/PSB can keep recording even when the current canvas has unsaved edits."), "local documentation must translate the saved-but-dirty recording rule");
 assert(localDocumentation.includes("If the document has never been saved to a local folder"), "local documentation must translate the never-saved document block");
@@ -642,7 +630,7 @@ assert(localDocumentation.includes("To continue an incremental PSD/PSB in an old
 assert(localDocumentation.includes("the plugin shows an alert dialog"), "local documentation must translate blocking dialogs for important results");
 assert(localDocumentation.includes("After pausing recording, you can click"), "local documentation must translate choosing the OK-Record save folder while paused");
 assert(localDocumentation.includes("You cannot switch the save folder while recording or writing."), "local documentation must translate save-folder lockout while recording or writing");
-assert(localDocumentation.includes("Export completion and export failure both show an alert dialog."), "local documentation must translate export completion and failure dialogs");
+assert(localDocumentation.includes("100% means the video has been saved. Choose Open Export Folder to find it, or OK to dismiss the notice."), "local documentation must translate completed progress and the export success dialog actions");
 assert(readText("README.md").includes("暂停录制时可以重新指定 OK-Record 保存目录"), "Chinese README must describe save-folder changes while paused");
 assert(readText("README.en.md").includes("You can choose a new OK-Record save folder while recording is paused."), "English README must describe save-folder changes while paused");
 assert(readText("README.md").includes("录制失败、手动采样失败、导出完成和导出失败都会弹出提醒窗口"), "Chinese README must describe important-result dialogs");
@@ -767,10 +755,6 @@ assert(uxpMain.includes('LOCAL_DOCUMENTATION_FILENAME = "index.html"'), "UXP mus
 assert(architectureDocs.includes("single architecture authority"), "Architecture.md must declare itself as the single architecture authority");
 assert(architectureDocs.includes("Retired documentation paths"), "Architecture.md must record the retired duplicate architecture docs");
 assert(architectureDocs.includes("docs/update.json"), "Architecture.md must route the static update manifest");
-assert(scopedDocumentationIndex.includes("docs/update.json"), "docs index must route the static update manifest");
-assert(scopedChineseDocumentationIndex.includes("docs/update.json"), "Chinese docs index must route the static update manifest");
-assert(!scopedDocumentationIndex.includes("docs/v2-architecture.md"), "docs index must not route duplicate architecture mirrors");
-assert(!scopedChineseDocumentationIndex.includes("docs/zh-CN/v2-architecture.md"), "Chinese docs index must not route duplicate architecture mirrors");
 assert(!fs.existsSync(path.join(repoRoot, "docs/v2-architecture.md")), "English scoped architecture mirror must stay retired");
 assert(!fs.existsSync(path.join(repoRoot, "docs/zh-CN/v2-architecture.md")), "Chinese scoped architecture mirror must stay retired");
 assert(uxpMain.includes("getLocalDocumentationPath"), "UXP must resolve the packaged local documentation path");
@@ -793,22 +777,18 @@ assert(localDocumentation.includes("蓝色“可更新”按钮"), "user guide m
   const brandedSources = [
     readme,
     readmeEnglish,
-    agentsDocs,
     contributingDocs,
     architectureDocs,
     localDocumentation,
     packageInstallNotes,
     releaseNotes,
     runtimeSmokeChecklist,
-    macBuildDocs,
-    macBuildChineseDocs,
     uxpMain,
     statusMessagesModule,
     nativeExportRunnerModule,
     buildReleaseWindowsScript,
   ].join("\n");
   assert(!brandedSources.includes(`OK ${"Record"}`), "user-facing docs and runtime copy must not use the old space-separated product spelling");
-  assert(agentsDocs.includes("`OK-Record`"), "AGENTS.md must document the branded product spelling");
   assert(architectureDocs.includes("Product Naming"), "Architecture.md must document the product naming contract");
 }
 assert(buildReleaseWindowsScript.includes('"docs\\index.html"'), "Windows package must include the root documentation entry");
@@ -830,7 +810,7 @@ assert(packageInstallNotes.includes("build-user-package.ps1"), "package install 
 assert(!packageInstallNotes.includes('-SealedDate "2026-06-02"'), "package install notes must not hard-code an old sealed date");
 assert(!readme.includes('-SealedDate "2026-06-02"'), "README build commands must not hard-code an old sealed date");
 assert(!uxpMain.includes("ok-record-timer-time"), "UXP painting timer must not keep the split time node");
-assert(uxpMain.includes("setControlDisabled(startRecordingButtonNode, busy && !activeRecordingSession);"), "UXP recording button must remain enabled while active so busy capture states do not gray out the stop control");
+assert(uxpMain.includes("setControlDisabled(startRecordingButtonNode, busy && (!activeRecordingSession || (stepCaptureActive && !recordingLoopActive)));"), "UXP recording button must remain enabled for the active recording action while step saving owns a paused session");
 assert(!uxpMain.includes("；Alt+点击清空序列帧"), "UXP recording button must not expose the old Alt-click clear-frames affordance");
 assert(!uxpMain.includes("Ctrl+Shift+Alt+点击也可清空"), "UXP recording button must not advertise the retired clear-frame shortcut");
 assert(!uxpMain.includes("function isRecordingClearShortcut"), "UXP recording button must not keep a clear-frame shortcut predicate");
@@ -928,8 +908,8 @@ assert(buildReleaseMacScript.includes("DOCUMENTATION_PAYLOAD=("), "macOS release
 assert(buildReleaseMacScript.includes('"docs/index.html"'), "macOS release package must include the root documentation entry");
 assert(buildReleaseMacScript.includes("OK-Record-User-Guide.html"), "macOS release package must include a root-level user guide HTML copy for extracted packages");
 assert(buildReleaseMacScript.includes('replace(/images\\//g, "docs/images/")'), "macOS package root-level user guide must resolve packaged image paths");
-assert(buildReleaseMacScript.includes("assert_valid_package_file_name"), "macOS packaging must validate release package names before filesystem operations");
-assert(buildReleaseMacScript.includes("assert_child_path"), "macOS packaging must guard release output paths before recursive cleanup");
+assert(buildReleaseMacScript.includes('node "$SCRIPT_DIR/release-package.js" validate-target'), "macOS packaging must validate its release target before filesystem operations");
+assert(buildReleaseWindowsScript.includes('node (Join-Path $PSScriptRoot "release-package.js") validate-target'), "Windows packaging must validate its release target before filesystem operations");
 assert(buildReleaseWindowsScript.includes("domain\\export-profile.js"), "Windows release package must include UXP domain modules");
 assert(buildReleaseWindowsScript.includes("services\\native-bridge.js"), "Windows release package must include the native bridge service");
 assert(buildReleaseWindowsScript.includes("panel-styles.js"), "Windows release package must include the panel style module");
@@ -958,7 +938,6 @@ assert(packageInstallNotes.includes("docs/images/"), "package install notes must
 assert(packageInstallNotes.includes("OK-Record-User-Guide.html"), "package install notes must list the root-level user guide HTML copy");
 assert(securityPolicy.includes("does not commit FFmpeg"), "security policy must distinguish source repository contents from release package variants");
 assert(securityPolicy.includes("no-setup release package may bundle FFmpeg"), "security policy must allow the documented bundled-FFmpeg release variant");
-assert(macBuildDocs.includes("Authority:"), "macOS build docs must keep a scoped-doc authority header");
 assert(nativeSources.includes("GetRecordingsRootPath(request.outputDir)"), "native writer/exporter must decode UXP outputDir through the recording-root helper before filesystem use");
 assert(nativeModule.includes("GetRecordingsRootPath(outputDir)"), "native scanner must decode UXP outputDir through the recording-root helper before filesystem use");
 assert(nativeExportFrameSetModule.includes("PathFromUtf8(outputDir) / PathFromUtf8(kRecordingsRootDirName)"), "native recording-root helper must decode UXP outputDir and the bilingual root as UTF-8 before filesystem use");

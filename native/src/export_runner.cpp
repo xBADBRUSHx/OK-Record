@@ -5,10 +5,13 @@
 #include <cmath>
 #include <cstring>
 #include <ctime>
+#include <exception>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -22,6 +25,7 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <spawn.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -213,7 +217,12 @@ ProcessArgument MakeProcessArgument(const fs::path& value) {
 }
 #endif
 
-uint32_t RunProcessToLog(const fs::path& executablePath, const std::vector<ProcessArgument>& arguments, const fs::path& logPath) {
+uint32_t RunProcessToLog(
+    const fs::path& executablePath,
+    const std::vector<ProcessArgument>& arguments,
+    const fs::path& logPath,
+    const std::atomic_bool* cancelled,
+    const std::function<void()>& pollProgress) {
 #ifdef _WIN32
     SECURITY_ATTRIBUTES securityAttributes = {};
     securityAttributes.nLength = sizeof(securityAttributes);
@@ -258,7 +267,32 @@ uint32_t RunProcessToLog(const fs::path& executablePath, const std::vector<Proce
     }
 
     CloseHandle(processInfo.hThread);
-    WaitForSingleObject(processInfo.hProcess, INFINITE);
+    DWORD waitResult = WAIT_TIMEOUT;
+    std::exception_ptr progressError;
+    while ((waitResult = WaitForSingleObject(processInfo.hProcess, 50)) == WAIT_TIMEOUT) {
+        try {
+            pollProgress();
+        } catch (...) {
+            progressError = std::current_exception();
+        }
+        if ((cancelled && cancelled->load()) || progressError) {
+            if (!TerminateProcess(processInfo.hProcess, ERROR_CANCELLED) &&
+                WaitForSingleObject(processInfo.hProcess, 0) != WAIT_OBJECT_0) {
+                CloseHandle(processInfo.hProcess);
+                CloseHandle(logHandle);
+                throw std::runtime_error("Unable to stop FFmpeg process");
+            }
+            waitResult = WaitForSingleObject(processInfo.hProcess, INFINITE);
+            break;
+        }
+    }
+    if (waitResult != WAIT_OBJECT_0) {
+        TerminateProcess(processInfo.hProcess, ERROR_CANCELLED);
+        WaitForSingleObject(processInfo.hProcess, INFINITE);
+        CloseHandle(processInfo.hProcess);
+        CloseHandle(logHandle);
+        throw std::runtime_error("Unable to wait for FFmpeg process");
+    }
 
     DWORD exitCode = 0;
     if (!GetExitCodeProcess(processInfo.hProcess, &exitCode)) {
@@ -269,6 +303,9 @@ uint32_t RunProcessToLog(const fs::path& executablePath, const std::vector<Proce
 
     CloseHandle(processInfo.hProcess);
     CloseHandle(logHandle);
+    if (progressError) {
+        std::rethrow_exception(progressError);
+    }
     return static_cast<uint32_t>(exitCode);
 #elif defined(__APPLE__)
     const std::string logPathUtf8 = PathToUtf8(logPath);
@@ -312,12 +349,48 @@ uint32_t RunProcessToLog(const fs::path& executablePath, const std::vector<Proce
     }
 
     int status = 0;
-    while (waitpid(processId, &status, 0) < 0) {
-        if (errno == EINTR) {
-            continue;
+    std::exception_ptr progressError;
+    while (true) {
+        const pid_t completed = waitpid(processId, &status, WNOHANG);
+        if (completed == processId) {
+            break;
         }
-        throw std::runtime_error("Unable to wait for FFmpeg process");
+        if (completed < 0 && errno != EINTR) {
+            throw std::runtime_error("Unable to wait for FFmpeg process");
+        }
+        if (completed == 0) {
+            try {
+                pollProgress();
+            } catch (...) {
+                progressError = std::current_exception();
+            }
+            if ((cancelled && cancelled->load()) || progressError) {
+                kill(processId, SIGTERM);
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                while (std::chrono::steady_clock::now() < deadline) {
+                    const pid_t stopped = waitpid(processId, &status, WNOHANG);
+                    if (stopped == processId) {
+                        if (progressError) std::rethrow_exception(progressError);
+                        return 128 + SIGTERM;
+                    }
+                    if (stopped < 0 && errno != EINTR) {
+                        throw std::runtime_error("Unable to wait for cancelled FFmpeg process");
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                }
+                kill(processId, SIGKILL);
+                while (waitpid(processId, &status, 0) < 0) {
+                    if (errno != EINTR) {
+                        throw std::runtime_error("Unable to reap cancelled FFmpeg process");
+                    }
+                }
+                if (progressError) std::rethrow_exception(progressError);
+                return 128 + SIGKILL;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
     }
+    if (progressError) std::rethrow_exception(progressError);
     if (WIFEXITED(status)) {
         return static_cast<uint32_t>(WEXITSTATUS(status));
     }
@@ -329,6 +402,8 @@ uint32_t RunProcessToLog(const fs::path& executablePath, const std::vector<Proce
     (void)executablePath;
     (void)arguments;
     (void)logPath;
+    (void)cancelled;
+    (void)pollProgress;
     throw std::runtime_error("Process execution is not implemented on this platform");
 #endif
 }
@@ -403,7 +478,10 @@ std::string BuildExportFilter(const ExportFrameSet& frameSet, uint32_t outputFps
 
 NativeFfmpegExportResult RunNativeFfmpegExport(
     const ExportFrameSet& frameSet,
-    const NativeFfmpegExportRequest& request) {
+    const NativeFfmpegExportRequest& request,
+    const std::atomic_bool* cancelled,
+    const ExportProgressCallback& reportProgress) {
+    CheckExportCancelled(cancelled);
     if (frameSet.frames.empty()) {
         throw std::runtime_error("Export frame set is empty");
     }
@@ -449,10 +527,12 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
     uint32_t inputIndexDigits = frameSet.indexDigits;
     uint32_t inputStartNumber = exportFrames.front().frameIndex;
 
+    try {
     if (stageInputSequence) {
         fs::create_directories(stagedInputDir);
         uint32_t stagedFrameIndex = 1;
         for (const CommittedFrameRecord& frame : exportFrames) {
+            CheckExportCancelled(cancelled);
             const std::string stagedFrameName = FormatFrameName(stagedFrameIndex);
             fs::copy_file(
                 frame.framePath,
@@ -509,32 +589,47 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
         MakeProcessArgument(tempOutputPath),
     });
 
-    const uint32_t exitCode = RunProcessToLog(ffmpegPath, command, logPath);
+    CheckExportCancelled(cancelled);
     const double targetDurationSeconds = static_cast<double>(exportedFrameCount) * holdSeconds;
+    if (reportProgress) {
+        reportProgress({ExportPhase::Encoding, {}});
+    }
+    auto nextProgressRead = std::chrono::steady_clock::now();
+    const uint32_t exitCode = RunProcessToLog(ffmpegPath, command, logPath, cancelled, [&] {
+        const auto now = std::chrono::steady_clock::now();
+        if (!reportProgress || now < nextProgressRead) {
+            return;
+        }
+        nextProgressRead = now + std::chrono::milliseconds(250);
+        if (!fs::exists(progressPath)) {
+            return;
+        }
+        const FfmpegExportProgress progress = ParseFfmpegProgressFile(
+            progressPath,
+            targetDurationSeconds,
+            static_cast<uint32_t>(std::ceil(targetDurationSeconds * request.outputFps)));
+        if (progress.parsed) {
+            reportProgress({progress.status == "end" ? ExportPhase::Finishing : ExportPhase::Encoding, progress});
+        }
+    });
+    CheckExportCancelled(cancelled);
     if (exitCode != 0) {
-        if (fs::exists(tempOutputPath)) {
-            fs::remove(tempOutputPath);
-        }
-        if (stageInputSequence) {
-            std::error_code cleanupError;
-            fs::remove_all(stagedInputDir, cleanupError);
-        }
         throw std::runtime_error(
             "FFmpeg export failed with exit code " + std::to_string(exitCode) +
             ". Log: " + PathToUtf8(logPath) +
             ". Progress: " + PathToUtf8(progressPath));
     }
     if (!fs::exists(tempOutputPath)) {
-        if (stageInputSequence) {
-            std::error_code cleanupError;
-            fs::remove_all(stagedInputDir, cleanupError);
-        }
         throw std::runtime_error("FFmpeg did not create export output. Log: " + PathToUtf8(logPath));
     }
     const FfmpegExportProgress progress = ParseFfmpegProgressFile(
         progressPath,
         targetDurationSeconds,
-        exportedFrameCount);
+        static_cast<uint32_t>(std::ceil(targetDurationSeconds * request.outputFps)));
+    if (reportProgress) {
+        reportProgress({ExportPhase::Finishing, progress});
+    }
+    CheckExportCancelled(cancelled);
     fs::rename(tempOutputPath, finalOutputPath);
     if (stageInputSequence) {
         std::error_code cleanupError;
@@ -555,6 +650,14 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
         samplingApplied,
         progress,
     };
+    } catch (...) {
+        std::error_code cleanupError;
+        fs::remove(tempOutputPath, cleanupError);
+        if (stageInputSequence) {
+            fs::remove_all(stagedInputDir, cleanupError);
+        }
+        throw;
+    }
 }
 
 }  // namespace ok_record

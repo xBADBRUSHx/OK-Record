@@ -10,7 +10,7 @@ OK-Record 是一个 Photoshop 延时录制面板，用来把长时间绘画过�
 
 普通用户请从 GitHub Releases 下载 `.ccx` 安装文件：
 
-[Win OK-Record v1.0.5](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.5)
+[Win OK-Record v1.0.9](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.9)
 
 图文使用说明：[OK-Record 使用说明](https://xbadbrushx.github.io/OK-Record/)
 
@@ -101,7 +101,15 @@ Windows 免配置版打包：
   -BundledFfmpegPath "C:\path\to\ffmpeg.exe"
 ```
 
-macOS 构建说明见 [docs/mac-build.md](docs/mac-build.md)。
+macOS 源码验证和打包（需在 Mac 上安装 Xcode Command Line Tools、Node.js、PowerShell 7，并单独下载 Adobe UXP Hybrid SDK；FFmpeg 需在 `PATH` 中）：
+
+```bash
+export UXP_HYBRID_SDK="/path/to/uxp-hybrid-plugin-sdk-main"
+bash tools/verify-local-mac.sh --hybrid-sdk "$UXP_HYBRID_SDK"
+bash packaging/build-release-mac.sh --hybrid-sdk "$UXP_HYBRID_SDK" --release-package-name "OK-Record_mac_test"
+```
+
+Mac 上完成构建后，仍需在 Photoshop 中实际测试录制、手动采样和 MP4 导出。
 
 ## 开发文档入口
 

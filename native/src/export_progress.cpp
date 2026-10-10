@@ -108,18 +108,48 @@ bool ParseClockSeconds(const std::string& text, double& seconds) {
     return true;
 }
 
-std::string ReadTextFile(const fs::path& path) {
+constexpr std::streamoff kProgressTailBytes = 8192;
+
+std::string ReadProgressTail(const fs::path& path) {
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
         throw std::runtime_error("Unable to open FFmpeg progress file: " + PathToUtf8(path));
     }
-
-    std::ostringstream text;
-    text << stream.rdbuf();
-    if (!stream.good() && !stream.eof()) {
+    stream.seekg(0, std::ios::end);
+    const std::streamoff length = stream.tellg();
+    if (length < 0) {
         throw std::runtime_error("Unable to read FFmpeg progress file: " + PathToUtf8(path));
     }
-    return text.str();
+    const std::streamoff size = std::min(length, kProgressTailBytes);
+    stream.seekg(length - size, std::ios::beg);
+    std::string text(static_cast<size_t>(size), '\0');
+    stream.read(text.data(), size);
+    if (stream.gcount() != size) {
+        throw std::runtime_error("Unable to read FFmpeg progress file: " + PathToUtf8(path));
+    }
+    if (length <= kProgressTailBytes) {
+        return text;
+    }
+
+    // The first bytes may start inside a report. Skip that report through its
+    // terminator, then parse only complete reports contained in the tail.
+    size_t lineStart = text.find('\n');
+    if (lineStart == std::string::npos) {
+        return {};
+    }
+    ++lineStart;
+    while (lineStart < text.size()) {
+        const size_t lineEnd = text.find('\n', lineStart);
+        if (lineEnd == std::string::npos) {
+            return {};
+        }
+        const std::string line = Trim(text.substr(lineStart, lineEnd - lineStart));
+        if (line.rfind("progress=", 0) == 0) {
+            return text.substr(lineEnd + 1);
+        }
+        lineStart = lineEnd + 1;
+    }
+    return {};
 }
 
 double ClampPercent(double value) {
@@ -136,11 +166,17 @@ FfmpegExportProgress ParseFfmpegProgressText(
     double targetDurationSeconds,
     uint32_t expectedFrameCount) {
     FfmpegExportProgress progress;
+    FfmpegExportProgress current;
     progress.targetDurationSeconds = std::max(0.0, targetDurationSeconds);
 
-    std::istringstream lines(text);
-    std::string line;
-    while (std::getline(lines, line)) {
+    size_t lineStart = 0;
+    while (lineStart < text.size()) {
+        const size_t lineEnd = text.find('\n', lineStart);
+        if (lineEnd == std::string::npos) {
+            break;
+        }
+        const std::string line = text.substr(lineStart, lineEnd - lineStart);
+        lineStart = lineEnd + 1;
         const size_t separator = line.find('=');
         if (separator == std::string::npos) {
             continue;
@@ -155,36 +191,41 @@ FfmpegExportProgress ParseFfmpegProgressText(
         if (key == "frame") {
             uint32_t frame = 0;
             if (ParseUInt32(value, frame)) {
-                progress.frame = frame;
-                progress.parsed = true;
+                current.frame = frame;
+                current.parsed = true;
             }
         } else if (key == "fps") {
             double fps = 0.0;
             if (ParseDouble(value, fps)) {
-                progress.fps = fps;
-                progress.parsed = true;
+                current.fps = fps;
+                current.parsed = true;
             }
         } else if (key == "out_time") {
             double outTimeSeconds = 0.0;
             if (ParseClockSeconds(value, outTimeSeconds)) {
-                progress.outTimeSeconds = outTimeSeconds;
-                progress.parsed = true;
+                current.outTimeSeconds = outTimeSeconds;
+                current.parsed = true;
             }
         } else if (key == "total_size") {
             uint64_t totalSizeBytes = 0;
             if (ParseUInt64(value, totalSizeBytes)) {
-                progress.totalSizeBytes = totalSizeBytes;
-                progress.parsed = true;
+                current.totalSizeBytes = totalSizeBytes;
+                current.parsed = true;
             }
         } else if (key == "bitrate") {
-            progress.bitrate = value;
-            progress.parsed = true;
+            current.bitrate = value;
+            current.parsed = true;
         } else if (key == "speed") {
-            progress.speed = value;
-            progress.parsed = true;
+            current.speed = value;
+            current.parsed = true;
         } else if (key == "progress") {
-            progress.status = value.empty() ? "unknown" : value;
-            progress.parsed = true;
+            if (value == "continue" || value == "end") {
+                current.status = value;
+                current.parsed = true;
+                progress = current;
+                current = {};
+                progress.targetDurationSeconds = std::max(0.0, targetDurationSeconds);
+            }
         }
     }
 
@@ -203,7 +244,7 @@ FfmpegExportProgress ParseFfmpegProgressFile(
     const fs::path& path,
     double targetDurationSeconds,
     uint32_t expectedFrameCount) {
-    return ParseFfmpegProgressText(ReadTextFile(path), targetDurationSeconds, expectedFrameCount);
+    return ParseFfmpegProgressText(ReadProgressTail(path), targetDurationSeconds, expectedFrameCount);
 }
 
 }  // namespace ok_record

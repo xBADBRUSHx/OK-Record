@@ -40,6 +40,8 @@ run_step "UXP native bridge" node "tests/native-bridge.test.js"
 run_step "Shared contract" node "tests/recorder-contract.test.js"
 run_step "UXP status messages" node "tests/status-messages.test.js"
 run_step "Scheduler" node "tests/recorder-scheduler.test.js"
+run_step "Capture failure log" node "tests/capture-failure-log.test.js"
+run_step "Release package boundary" node "tests/release-package.test.js"
 run_step "Domain: export profile" node "tests/export-profile.test.js"
 run_step "Domain: path policy" node "tests/path-policy.test.js"
 run_step "Domain: recording context" node "tests/recording-context.test.js"
@@ -49,10 +51,13 @@ run_step "Domain: settings model" node "tests/settings-model.test.js"
 run_step "Native recovery scan" bash "$REPO_ROOT/tools/test-native-recovery-scan-mac.sh"
 run_step "Native export progress" bash "$REPO_ROOT/tools/test-native-export-progress-mac.sh"
 run_step "Native export runner" bash "$REPO_ROOT/tools/test-native-export-runner-mac.sh"
+run_step "Native export cancellation" bash "$REPO_ROOT/tools/test-native-export-cancel-mac.sh"
 if [[ -n "$HYBRID_SDK" ]]; then
+  run_step "Native export task" bash "$REPO_ROOT/tools/test-native-export-task-mac.sh" --hybrid-sdk "$HYBRID_SDK"
   run_step "Native macOS build" bash "$REPO_ROOT/tools/build-native-mac.sh" --hybrid-sdk "$HYBRID_SDK"
 else
+  run_step "Native export task" bash "$REPO_ROOT/tools/test-native-export-task-mac.sh"
   run_step "Native macOS build" bash "$REPO_ROOT/tools/build-native-mac.sh"
 fi
-run_step "Open-source audit" pwsh -NoProfile -File "$REPO_ROOT/tools/open-source-audit.ps1"
+run_step "Public source audit" pwsh -NoProfile -File "$REPO_ROOT/tools/open-source-audit.ps1" -PublicUpload
 run_step "Whitespace diff check" git diff --check

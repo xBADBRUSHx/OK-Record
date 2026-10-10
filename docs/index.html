@@ -410,7 +410,7 @@
       </div>
 
       <h2 id="download">1. 下载哪个版本</h2>
-      <p>下载页面：<a href="https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.5" target="_blank" rel="noopener">Win OK-Record v1.0.5</a></p>
+      <p>下载页面：<a href="https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.9" target="_blank" rel="noopener">Win OK-Record v1.0.9</a></p>
       <p><strong>★ 仅支持 Photoshop 2023 24.4.0 或更高版本。</strong></p>
       <p>Release 页面里有两个 <code>.ccx</code> 安装文件：</p>
       <ul>
@@ -590,10 +590,11 @@
       <h2 id="export">6. 导出设置</h2>
       <p>导出设置用于把序列帧合成为 MP4 视频。</p>
       <p>录制中请先暂停再导出。暂停后可以直接导出，也可以继续录制，新的序列帧会接在原来的尾号后面。</p>
-      <p>导出完成或导出失败都会弹出提醒窗口。导出路径、日志路径和错误详情也会保留在面板底部，可以选中复制。</p>
+      <p>导出时会显示当前进度和已用时间；显示 100% 时，视频已保存完成。完成后点击“打开导出目录”查看视频，或点击“确定”关闭提示。错误和录制恢复详情仍可在面板底部选中复制。</p>
       <ul>
         <li>导出视频：使用当前或已选择的序列帧目录导出 MP4。</li>
         <li>选择序列帧目录：导出以前录制过的内容时使用。</li>
+        <li>使用当前录制时间线：切回当前作品的录制内容；以前选择的目录失效时也可使用。</li>
         <li>打开导出目录：快速查看导出的 MP4 文件。</li>
       </ul>
       <figure class="screenshot">
@@ -793,9 +794,10 @@
         "最长等待时间：如果一直没有等到空闲，超过这个时间后仍会保存一帧。": "Maximum wait time: if Photoshop never becomes idle, a frame is still saved after this time is reached.",
         "导出设置用于把序列帧合成为 MP4 视频。": "Export settings combine image sequence frames into an MP4 video.",
         "录制中请先暂停再导出。暂停后可以直接导出，也可以继续录制，新的序列帧会接在原来的尾号后面。": "Pause before exporting. After pausing, you can export directly or continue recording; new frames continue after the existing frame numbers.",
-        "导出完成或导出失败都会弹出提醒窗口。导出路径、日志路径和错误详情也会保留在面板底部，可以选中复制。": "Export completion and export failure both show an alert dialog. The output path, log path, and error details are also kept at the bottom of the panel, where they can be selected and copied.",
+        "导出时会显示当前进度和已用时间；显示 100% 时，视频已保存完成。完成后点击“打开导出目录”查看视频，或点击“确定”关闭提示。错误和录制恢复详情仍可在面板底部选中复制。": "Export shows progress and elapsed time; 100% means the video has been saved. Choose Open Export Folder to find it, or OK to dismiss the notice. Error and recording recovery details remain selectable at the bottom of the panel.",
         "导出视频：使用当前或已选择的序列帧目录导出 MP4。": "Export Video: exports an MP4 from the current or selected image sequence folder.",
         "选择序列帧目录：导出以前录制过的内容时使用。": "Choose Sequence Folder: use this when exporting an older recording.",
+        "使用当前录制时间线：切回当前作品的录制内容；以前选择的目录失效时也可使用。": "Use Current Recording Timeline: return to this artwork’s recording, including when a previously selected folder is unavailable.",
         "打开导出目录：快速查看导出的 MP4 文件。": "Open Export Folder: quickly view exported MP4 files.",
         "选择要导出的序列帧目录。": "Choose the image sequence folder to export.",
         "截图待放：选择要导出的序列帧目录。": "Screenshot placeholder: choose the image sequence folder to export.",

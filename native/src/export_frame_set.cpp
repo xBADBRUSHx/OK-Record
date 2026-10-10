@@ -196,6 +196,78 @@ fs::path GetRecordingsRootPath(const std::string& outputDir) {
     return PathFromUtf8(outputDir) / PathFromUtf8(kRecordingsRootDirName);
 }
 
+RecordingProjectInspection InspectRecordingProjectPath(const fs::path& selectedPath) {
+    if (!fs::is_directory(selectedPath)) {
+        throw std::runtime_error("Selected project path is not a directory: " + PathToUtf8(selectedPath));
+    }
+
+    fs::path selected = selectedPath.lexically_normal();
+    if (selected.filename().empty() && selected.has_relative_path()) {
+        selected = selected.parent_path();
+    }
+    const fs::path recordingFolderName = PathFromUtf8(kRecordingsRootDirName);
+    fs::path outputDir;
+    if (selected.filename() == "frames" && selected.parent_path().filename() == recordingFolderName) {
+        outputDir = selected.parent_path().parent_path();
+    } else if (selected.filename() == recordingFolderName) {
+        outputDir = selected.parent_path();
+    } else if (fs::is_directory(selected / recordingFolderName)) {
+        outputDir = selected;
+    } else if (selected.filename().string().rfind("OK-Record_", 0) == 0) {
+        return {"ambiguous", selected, "Project-named folder has no recording structure"};
+    } else {
+        return {"ordinary", {}, ""};
+    }
+
+    const fs::path recordingsRoot = outputDir / recordingFolderName;
+    if (fs::exists(recordingsRoot / "recovery" / "clear-in-progress.txt")) {
+        return {"ambiguous", outputDir, "Recording clear was interrupted; retry clear_recording"};
+    }
+    const fs::path manifestPath = recordingsRoot / "manifest.json";
+    if (fs::exists(manifestPath) && fs::is_regular_file(manifestPath)) {
+        std::ifstream stream(manifestPath, std::ios::binary);
+        if (!stream) {
+            throw std::runtime_error("Unable to open recording manifest: " + PathToUtf8(manifestPath));
+        }
+        std::ostringstream text;
+        text << stream.rdbuf();
+        if (!stream.good() && !stream.eof()) {
+            throw std::runtime_error("Unable to read recording manifest: " + PathToUtf8(manifestPath));
+        }
+        if (IsRecordingManifestJson(text.str())) {
+            return {"managed", outputDir, ""};
+        }
+    }
+
+    const fs::path framesDir = recordingsRoot / "frames";
+    if (fs::is_directory(framesDir)) {
+        for (const auto& entry : fs::directory_iterator(framesDir)) {
+            if (!entry.is_regular_file() || NormalizeExtension(entry.path()) != kMetadataExtension) continue;
+            const std::string frameName = entry.path().stem().string();
+            uint32_t frameIndex = 0;
+            if (!ParseFrameIndex(framesDir / (frameName + kJpegFrameExtension), frameIndex)) continue;
+
+            std::ifstream stream(entry.path(), std::ios::binary);
+            if (!stream) {
+                throw std::runtime_error("Unable to open frame metadata: " + PathToUtf8(entry.path()));
+            }
+            std::ostringstream text;
+            text << stream.rdbuf();
+            if (!stream.good() && !stream.eof()) {
+                throw std::runtime_error("Unable to read frame metadata: " + PathToUtf8(entry.path()));
+            }
+            try {
+                if (ReadFrameMetadata(text.str()).frameIndex == frameIndex) {
+                    return {"managed", outputDir, ""};
+                }
+            } catch (const std::runtime_error&) {
+                // A damaged sidecar is not enough evidence to mutate this directory.
+            }
+        }
+    }
+    return {"ambiguous", outputDir, "Recording structure has no valid v1 manifest or frame sidecar"};
+}
+
 bool IsSupportedAspectRatioMode(const std::string& mode) {
     return mode == "strict" || mode == "pad" || mode == "majority";
 }
@@ -238,7 +310,9 @@ std::vector<SequenceFrameRecord> CollectStepFrames(const fs::path& framesDir) {
     return frames;
 }
 
-std::vector<SequenceFrameRecord> CollectExportableSequenceFrames(const fs::path& framesDir) {
+std::vector<SequenceFrameRecord> CollectExportableSequenceFrames(
+    const fs::path& framesDir,
+    const std::atomic_bool* cancelled) {
     std::vector<SequenceFrameRecord> frames;
     if (!fs::exists(framesDir)) {
         return frames;
@@ -248,6 +322,7 @@ std::vector<SequenceFrameRecord> CollectExportableSequenceFrames(const fs::path&
     }
 
     for (const auto& entry : fs::directory_iterator(framesDir)) {
+        CheckExportCancelled(cancelled);
         if (!entry.is_regular_file()) {
             continue;
         }
@@ -269,6 +344,7 @@ std::vector<SequenceFrameRecord> CollectExportableSequenceFrames(const fs::path&
     const uint32_t indexDigits = frames.front().indexDigits;
     uint32_t expectedIndex = frames.front().frameIndex;
     for (const SequenceFrameRecord& frame : frames) {
+        CheckExportCancelled(cancelled);
         if (frame.filenamePrefix != prefix || frame.frameExtension != extension || frame.indexDigits != indexDigits) {
             throw std::runtime_error("Sequence directory contains mixed frame naming or image formats: " + PathToUtf8(framesDir));
         }
@@ -420,7 +496,11 @@ ImageDimensions ReadEncodedImageDimensions(const fs::path& imagePath) {
 }
 #endif
 
-ExportFrameSet BuildTimelineExportFrameSet(const TimelineExportFrameSetRequest& request) {
+ExportFrameSet BuildTimelineExportFrameSet(
+    const TimelineExportFrameSetRequest& request,
+    const TailRecoveryResult* completedRecovery,
+    const std::atomic_bool* cancelled) {
+    CheckExportCancelled(cancelled);
     const fs::path recordingsRoot = GetRecordingsRootPath(request.outputDir);
     const fs::path sessionRoot = recordingsRoot;
     const fs::path framesDir = sessionRoot / "frames";
@@ -432,7 +512,11 @@ ExportFrameSet BuildTimelineExportFrameSet(const TimelineExportFrameSetRequest& 
         throw std::runtime_error("Export recording timeline directory does not exist: " + PathToUtf8(sessionRoot));
     }
 
-    std::vector<CommittedFrameRecord> frames = CollectCommittedFrames(framesDir);
+    const TailRecoveryResult tailRecovery = completedRecovery ?
+        *completedRecovery : RecoverDamagedCommittedTail(framesDir, cancelled);
+    CheckExportCancelled(cancelled);
+    std::vector<CommittedFrameRecord> frames = CollectCommittedFrames(framesDir, cancelled);
+    CheckExportCancelled(cancelled);
     if (frames.empty()) {
         throw std::runtime_error("Export recording timeline has no completed frames: " + PathToUtf8(sessionRoot));
     }
@@ -444,8 +528,9 @@ ExportFrameSet BuildTimelineExportFrameSet(const TimelineExportFrameSetRequest& 
     const FrameStorageSpec storageSpec = GetFrameStorageSpecFromMetadata(firstMetadata);
 
     std::vector<ExportAspectGroup> aspectGroups;
-    uint32_t expectedFrameIndex = frames.front().frameIndex;
+    uint32_t expectedFrameIndex = 1;
     for (const CommittedFrameRecord& frame : frames) {
+        CheckExportCancelled(cancelled);
         if (frame.frameIndex != expectedFrameIndex) {
             throw std::runtime_error("Frame sequence is not contiguous at: " + frame.frameName);
         }
@@ -464,7 +549,8 @@ ExportFrameSet BuildTimelineExportFrameSet(const TimelineExportFrameSetRequest& 
         throw std::runtime_error("Recording timeline contains mixed aspect ratios. Choose pad or majority export.");
     }
     if (request.aspectRatioMode == "majority") {
-        frames.erase(std::remove_if(frames.begin(), frames.end(), [&majorityGroup](const CommittedFrameRecord& frame) {
+        frames.erase(std::remove_if(frames.begin(), frames.end(), [&majorityGroup, cancelled](const CommittedFrameRecord& frame) {
+            CheckExportCancelled(cancelled);
             const FrameMetadata metadata = ReadFrameMetadata(frame.metadataJson);
             return BuildAspectRatioKey(metadata.width, metadata.height) != majorityGroup.key;
         }), frames.end());
@@ -481,7 +567,8 @@ ExportFrameSet BuildTimelineExportFrameSet(const TimelineExportFrameSetRequest& 
     uint32_t outputWidth = selectedFirstMetadata.width;
     uint32_t outputHeight = selectedFirstMetadata.height;
     ComputeOutputDimensionsForAspectGroup(majorityGroup, request.maxWidth, outputWidth, outputHeight);
-    const bool forceScaleToOutput = std::any_of(frames.begin(), frames.end(), [outputWidth, outputHeight](const CommittedFrameRecord& frame) {
+    const bool forceScaleToOutput = std::any_of(frames.begin(), frames.end(), [outputWidth, outputHeight, cancelled](const CommittedFrameRecord& frame) {
+        CheckExportCancelled(cancelled);
         const FrameMetadata metadata = ReadFrameMetadata(frame.metadataJson);
         return MakeEvenDimension(metadata.width) != outputWidth ||
             MakeEvenDimension(metadata.height) != outputHeight;
@@ -507,12 +594,16 @@ ExportFrameSet BuildTimelineExportFrameSet(const TimelineExportFrameSetRequest& 
         6,
         "timeline",
         sessionRoot,
+        tailRecovery,
     };
 }
 
-ExportFrameSet BuildSequenceExportFrameSet(const SequenceExportFrameSetRequest& request) {
+ExportFrameSet BuildSequenceExportFrameSet(
+    const SequenceExportFrameSetRequest& request,
+    const std::atomic_bool* cancelled) {
+    CheckExportCancelled(cancelled);
     const fs::path framesDir = PathFromUtf8(request.framesDir);
-    const std::vector<SequenceFrameRecord> sequenceFrames = CollectExportableSequenceFrames(framesDir);
+    const std::vector<SequenceFrameRecord> sequenceFrames = CollectExportableSequenceFrames(framesDir, cancelled);
     if (sequenceFrames.empty()) {
         throw std::runtime_error("Sequence directory has no exportable frames: " + PathToUtf8(framesDir));
     }
@@ -524,6 +615,7 @@ ExportFrameSet BuildSequenceExportFrameSet(const SequenceExportFrameSetRequest& 
 
     std::vector<ExportAspectGroup> aspectGroups;
     for (const SequenceFrameRecord& frame : sequenceFrames) {
+        CheckExportCancelled(cancelled);
         const ImageDimensions dimensions = ReadEncodedImageDimensions(frame.framePath);
         if (dimensions.width == 0 || dimensions.height == 0) {
             throw std::runtime_error("Unable to read sequence frame dimensions: " + PathToUtf8(frame.framePath));
@@ -547,6 +639,7 @@ ExportFrameSet BuildSequenceExportFrameSet(const SequenceExportFrameSetRequest& 
     std::vector<CommittedFrameRecord> frames;
     frames.reserve(sequenceFrames.size());
     for (const SequenceFrameRecord& frame : sequenceFrames) {
+        CheckExportCancelled(cancelled);
         if (request.aspectRatioMode == "majority") {
             const ImageDimensions dimensions = ReadEncodedImageDimensions(frame.framePath);
             if (BuildAspectRatioKey(dimensions.width, dimensions.height) != majorityGroup.key) {
@@ -563,7 +656,8 @@ ExportFrameSet BuildSequenceExportFrameSet(const SequenceExportFrameSetRequest& 
     uint32_t outputWidth = selectedFirstDimensions.width;
     uint32_t outputHeight = selectedFirstDimensions.height;
     ComputeOutputDimensionsForAspectGroup(majorityGroup, request.maxWidth, outputWidth, outputHeight);
-    const bool forceScaleToOutput = std::any_of(frames.begin(), frames.end(), [outputWidth, outputHeight](const CommittedFrameRecord& frame) {
+    const bool forceScaleToOutput = std::any_of(frames.begin(), frames.end(), [outputWidth, outputHeight, cancelled](const CommittedFrameRecord& frame) {
+        CheckExportCancelled(cancelled);
         const ImageDimensions dimensions = ReadEncodedImageDimensions(frame.framePath);
         return MakeEvenDimension(dimensions.width) != outputWidth ||
             MakeEvenDimension(dimensions.height) != outputHeight;

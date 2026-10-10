@@ -45,37 +45,8 @@ done
 
 cd "$REPO_ROOT"
 
-assert_valid_package_file_name() {
-  local name="$1"
-  if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-    echo "Release package name must contain only letters, digits, dot, underscore, or hyphen, and must start with a letter or digit: $name" >&2
-    exit 1
-  fi
-  if [[ "$name" == *".."* || "$name" == *"/"* || "$name" == *"\\"* ]]; then
-    echo "Release package name must not contain path traversal or path separators: $name" >&2
-    exit 1
-  fi
-}
-
 resolve_path() {
   node -e 'const path=require("path"); console.log(path.resolve(process.argv[1]));' "$1"
-}
-
-assert_child_path() {
-  local parent="$1"
-  local child="$2"
-  node - "$parent" "$child" <<'NODE'
-const path = require("path");
-const [parentInput, childInput] = process.argv.slice(2);
-const parent = path.resolve(parentInput);
-const child = path.resolve(childInput);
-const relative = path.relative(parent, child);
-if (relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))) {
-  process.exit(0);
-}
-console.error(`Refusing to operate outside output root: ${child}`);
-process.exit(1);
-NODE
 }
 
 MANIFEST_JSON="$(node -e 'const fs=require("fs"); const m=JSON.parse(fs.readFileSync("uxp/manifest.json","utf8")); console.log(JSON.stringify({version:m.version, id:m.id, name:m.name, manifestVersion:m.manifestVersion, addonName:m.addon && m.addon.name}));')"
@@ -106,7 +77,13 @@ fi
 if [[ -z "$RELEASE_PACKAGE_NAME" ]]; then
   RELEASE_PACKAGE_NAME="OK-Record-$PACKAGE_VERSION-$GIT_SHORT"
 fi
-assert_valid_package_file_name "$RELEASE_PACKAGE_NAME"
+
+OUTPUT_ROOT="$(resolve_path "$OUTPUT_ROOT")"
+RELEASE_ROOT="$OUTPUT_ROOT/release"
+PACKAGE_DIR="$RELEASE_ROOT/$RELEASE_PACKAGE_NAME"
+ZIP_PATH="$OUTPUT_ROOT/$RELEASE_PACKAGE_NAME.zip"
+CCX_PATH="$OUTPUT_ROOT/$RELEASE_PACKAGE_NAME.ccx"
+node "$SCRIPT_DIR/release-package.js" validate-target "$OUTPUT_ROOT" "$PACKAGE_DIR" "$RELEASE_PACKAGE_NAME"
 
 if [[ "$SKIP_VERIFY" -eq 1 ]]; then
   echo "==> Native macOS build"
@@ -145,6 +122,7 @@ PAYLOAD=(
   "domain/recorder-state.js"
   "domain/settings-model.js"
   "services/native-bridge.js"
+  "services/capture-failure-log.js"
   "icons/plugin@1x.png"
   "icons/plugin@2x.png"
   "mac/arm64/$ADDON_NAME"
@@ -183,15 +161,7 @@ for RELATIVE_PATH in "${DOCUMENTATION_PAYLOAD[@]}"; do
 done
 ALL_PAYLOAD=("${PAYLOAD[@]}" "${DOCUMENTATION_PAYLOAD[@]}")
 
-OUTPUT_ROOT="$(resolve_path "$OUTPUT_ROOT")"
-RELEASE_ROOT="$OUTPUT_ROOT/release"
-PACKAGE_DIR="$RELEASE_ROOT/$RELEASE_PACKAGE_NAME"
-ZIP_PATH="$OUTPUT_ROOT/$RELEASE_PACKAGE_NAME.zip"
-CCX_PATH="$OUTPUT_ROOT/$RELEASE_PACKAGE_NAME.ccx"
-assert_child_path "$OUTPUT_ROOT" "$RELEASE_ROOT"
-assert_child_path "$OUTPUT_ROOT" "$PACKAGE_DIR"
-assert_child_path "$OUTPUT_ROOT" "$ZIP_PATH"
-assert_child_path "$OUTPUT_ROOT" "$CCX_PATH"
+node "$SCRIPT_DIR/release-package.js" validate-target "$OUTPUT_ROOT" "$PACKAGE_DIR" "$RELEASE_PACKAGE_NAME"
 rm -rf "$PACKAGE_DIR" "$ZIP_PATH" "$ZIP_PATH.sha256" "$CCX_PATH" "$CCX_PATH.sha256"
 mkdir -p "$PACKAGE_DIR"
 
@@ -199,6 +169,7 @@ for RELATIVE_PATH in "${PAYLOAD[@]}"; do
   mkdir -p "$PACKAGE_DIR/$(dirname "$RELATIVE_PATH")"
   cp "$REPO_ROOT/uxp/$RELATIVE_PATH" "$PACKAGE_DIR/$RELATIVE_PATH"
 done
+node "$SCRIPT_DIR/release-package.js" stage-version "$PACKAGE_DIR/manifest.json" "$PACKAGE_VERSION"
 for RELATIVE_PATH in "${DOCUMENTATION_PAYLOAD[@]}"; do
   mkdir -p "$PACKAGE_DIR/$(dirname "$RELATIVE_PATH")"
   cp "$REPO_ROOT/$RELATIVE_PATH" "$PACKAGE_DIR/$RELATIVE_PATH"
@@ -229,7 +200,10 @@ const [
   localVerificationSkipped,
   ...payload
 ] = process.argv.slice(2);
-const manifest = JSON.parse(fs.readFileSync(path.join("uxp", "manifest.json"), "utf8"));
+const manifest = JSON.parse(fs.readFileSync(path.join(packageDir, "manifest.json"), "utf8"));
+if (manifest.version !== packageVersion) {
+  throw new Error("Staged manifest version does not match the release package version.");
+}
 const pluginPayload = payload.map((relativePath) => {
   const filePath = path.join(packageDir, relativePath);
   const bytes = fs.readFileSync(filePath);

@@ -40,3 +40,12 @@ recordings/
 .vscode/
 *.user
 *.suo
+
+# Local development canon and scoped references
+AGENTS.md
+PLAN.md
+Checklist.md
+docs/README.md
+docs/zh-CN/README.md
+docs/mac-build.md
+docs/zh-CN/mac-build.md

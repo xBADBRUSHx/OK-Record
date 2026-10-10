@@ -8,6 +8,8 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <map>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -32,6 +34,7 @@
 #include "export_frame_set.h"
 #include "export_runner.h"
 #include "export_progress.h"
+#include "export_task.h"
 #include "storage_recovery.h"
 
 namespace {
@@ -41,6 +44,7 @@ using namespace ok_record;
 
 constexpr uint32_t MIN_EXPORT_MAX_WIDTH = 16;
 constexpr uint32_t MAX_EXPORT_MAX_WIDTH = 16384;
+std::map<addon_env, std::unique_ptr<ExportTask>> exportTasks;
 
 struct FrameWriteRequest {
     std::string outputDir;
@@ -574,6 +578,38 @@ addon_value CreateSessionScanValue(addon_env env, const RecordingSessionScanResu
     return result;
 }
 
+void SetTailRecoveryProperties(addon_env env, addon_value result, const TailRecoveryResult& recovery) {
+    SetNumberProperty(env, result, "recoveredTailFrameCount", static_cast<double>(recovery.frames.size()));
+    SetPathProperty(env, result, "recoveryDirectory", recovery.quarantineDir);
+    std::string reasons;
+    for (const QuarantinedTailFrame& frame : recovery.frames) {
+        if (!reasons.empty()) {
+            reasons += "; ";
+        }
+        reasons += FormatFrameName(frame.frameIndex) + ": " + frame.reason;
+    }
+    SetStringProperty(env, result, "recoveryReason", reasons);
+}
+
+addon_value CreateDeferredExportError(
+    addon_env env,
+    std::exception_ptr error,
+    const TailRecoveryResult& recovery) {
+    std::string message = "Unknown native export error";
+    try {
+        if (error) {
+            std::rethrow_exception(error);
+        }
+    } catch (const std::exception& exception) {
+        message = exception.what();
+    } catch (...) {
+    }
+    addon_value result = nullptr;
+    Check(UxpAddonApis.uxp_addon_create_error(env, nullptr, CreateString(env, message), &result));
+    SetTailRecoveryProperties(env, result, recovery);
+    return result;
+}
+
 addon_value CreateInvalidSessionScanValue(addon_env env, const InvalidRecordingSessionScanResult& session) {
     addon_value result = nullptr;
     Check(UxpAddonApis.uxp_addon_create_object(env, &result));
@@ -598,6 +634,7 @@ addon_value CreateRecordingsScanValue(
     SetNumberProperty(env, result, "sessionCount", static_cast<double>(sessions.size()));
     SetBoolProperty(env, result, "hasInvalidSessions", !invalidSessions.empty());
     SetNumberProperty(env, result, "invalidSessionCount", static_cast<double>(invalidSessions.size()));
+    SetTailRecoveryProperties(env, result, scan.tailRecovery);
 
     addon_value sessionsArray = nullptr;
     Check(UxpAddonApis.uxp_addon_create_array_with_length(env, sessions.size(), &sessionsArray));
@@ -1248,6 +1285,7 @@ addon_value CreateNativeExportResultValue(
     addon_value result = nullptr;
     Check(UxpAddonApis.uxp_addon_create_object(env, &result));
     SetStringProperty(env, result, "schema", "ok-record.export-result.v1");
+    SetTailRecoveryProperties(env, result, frameSet.tailRecovery);
     SetStringProperty(env, result, "sessionId", sessionId);
     SetStringProperty(env, result, "sourceType", frameSet.sourceType);
     SetPathProperty(env, result, "sourcePath", frameSet.sourcePath);
@@ -1299,6 +1337,7 @@ addon_value WriteFrame(addon_env env, addon_callback_info info) {
         }
 
         FrameWriteRequest request = ReadFrameWriteRequest(env, args[0]);
+        StorageMutation storageMutation;
 
         bool isArrayBuffer = false;
         Check(UxpAddonApis.uxp_addon_is_arraybuffer(env, args[1], &isArrayBuffer));
@@ -1327,10 +1366,11 @@ addon_value WriteFrame(addon_env env, addon_callback_info info) {
         fs::create_directories(exportsDir);
         fs::create_directories(logsDir);
 
-        const std::vector<CommittedFrameRecord> existingFrames = CollectCommittedFrames(framesDir);
-        const FrameStorageSpec storageSpec = SelectFrameStorageSpec(existingFrames, request);
-        if (!existingFrames.empty()) {
-            const FrameMetadata firstMetadata = ReadFrameMetadata(existingFrames.front().metadataJson);
+        const TailRecoveryResult tailRecovery = RecoverDamagedCommittedTail(framesDir);
+        std::vector<CommittedFrameRecord> frames = CollectCommittedFrames(framesDir);
+        const FrameStorageSpec storageSpec = SelectFrameStorageSpec(frames, request);
+        if (!frames.empty()) {
+            const FrameMetadata firstMetadata = ReadFrameMetadata(frames.front().metadataJson);
             if (!IsFrameWriteFormatCompatible(firstMetadata, request)) {
                 throw std::runtime_error(
                     "write_frame metadata is incompatible with existing timeline. expected " +
@@ -1338,7 +1378,7 @@ addon_value WriteFrame(addon_env env, addon_callback_info info) {
             }
         }
 
-        const uint32_t frameIndex = FindNextFrameIndex(framesDir);
+        const uint32_t frameIndex = FindNextFrameIndex(frames);
         const std::string frameName = FormatFrameName(frameIndex);
         const fs::path finalFramePath = framesDir / (frameName + storageSpec.frameExtension);
         const fs::path tempFramePath = tempDir / (frameName + storageSpec.frameExtension + ".tmp");
@@ -1346,7 +1386,7 @@ addon_value WriteFrame(addon_env env, addon_callback_info info) {
         const fs::path tempMetadataPath = tempDir / (frameName + std::string(kMetadataExtension) + ".tmp");
         const fs::path finalManifestPath = sessionRoot / "manifest.json";
         const fs::path tempManifestPath = tempDir / "manifest.json.tmp";
-        RemoveOrphanFrameFilesForIndex(framesDir, frameIndex);
+        const PreservedWriteArtifacts preservedArtifacts = PreserveUncommittedWriteArtifacts(framesDir, frameIndex);
 
         uint64_t encodedByteLength = 0;
         if (IsRawFrameStorage(storageSpec)) {
@@ -1363,7 +1403,11 @@ addon_value WriteFrame(addon_env env, addon_callback_info info) {
         const std::string metadataJson =
             BuildFrameMetadataJson(request, frameIndex, frameName, finalFramePath, finalMetadataPath, storageSpec, actualByteLength, encodedByteLength);
         WriteTextAtomically(tempMetadataPath, finalMetadataPath, metadataJson);
-        const std::vector<CommittedFrameRecord> frames = CollectCommittedFrames(framesDir);
+        const CommittedFrameRecord committedFrame{
+            frameIndex, frameName, finalFramePath, finalMetadataPath, metadataJson};
+        ValidateCommittedFrameRecord(committedFrame);
+        frames.push_back(committedFrame);
+        const RecordingSessionScanResult timelineScan = SummarizeRecordingSession(sessionRoot, frames, {});
         const std::string manifestJson = BuildManifestJsonFromCommittedFrames(
             request.sessionId,
             sessionRoot,
@@ -1371,12 +1415,13 @@ addon_value WriteFrame(addon_env env, addon_callback_info info) {
             finalManifestPath,
             frames);
         ReplaceTextAtomically(tempManifestPath, finalManifestPath, manifestJson);
-        const RecordingSessionScanSummary scan = ScanRecordingSessions(recordingsRoot);
-        const RecordingSessionScanResult* timelineScan = scan.sessions.empty() ? nullptr : &scan.sessions.front();
 
         addon_value result = nullptr;
         Check(UxpAddonApis.uxp_addon_create_object(env, &result));
         SetStringProperty(env, result, "sessionId", request.sessionId);
+        SetTailRecoveryProperties(env, result, tailRecovery);
+        SetNumberProperty(env, result, "preservedUncommittedFileCount", static_cast<double>(preservedArtifacts.paths.size()));
+        SetPathProperty(env, result, "preservedUncommittedDirectory", preservedArtifacts.quarantineDir);
         SetPathProperty(env, result, "sessionPath", sessionRoot);
         SetPathProperty(env, result, "framesPath", framesDir);
         SetPathProperty(env, result, "manifestPath", finalManifestPath);
@@ -1396,15 +1441,13 @@ addon_value WriteFrame(addon_env env, addon_callback_info info) {
         SetNumberProperty(env, result, "encodedByteLength", static_cast<double>(encodedByteLength));
         SetNumberProperty(env, result, "width", request.width);
         SetNumberProperty(env, result, "height", request.height);
-        if (timelineScan != nullptr) {
-            SetBoolProperty(env, result, "exportFrameMetadataConsistent", timelineScan->exportFrameMetadataConsistent);
-            SetBoolProperty(env, result, "aspectRatioConsistent", timelineScan->aspectRatioConsistent);
-            SetStringProperty(env, result, "aspectRatioGroupsJson", timelineScan->aspectRatioGroupsJson);
-            SetStringProperty(env, result, "majorityAspectRatioKey", timelineScan->majorityAspectRatioKey);
-            SetNumberProperty(env, result, "majorityAspectRatioFrameCount", timelineScan->majorityAspectRatioFrameCount);
-            SetStringProperty(env, result, "inconsistentFrameName", timelineScan->inconsistentFrameName);
-            SetPathProperty(env, result, "inconsistentMetadataPath", timelineScan->inconsistentMetadataPath);
-        }
+        SetBoolProperty(env, result, "exportFrameMetadataConsistent", timelineScan.exportFrameMetadataConsistent);
+        SetBoolProperty(env, result, "aspectRatioConsistent", timelineScan.aspectRatioConsistent);
+        SetStringProperty(env, result, "aspectRatioGroupsJson", timelineScan.aspectRatioGroupsJson);
+        SetStringProperty(env, result, "majorityAspectRatioKey", timelineScan.majorityAspectRatioKey);
+        SetNumberProperty(env, result, "majorityAspectRatioFrameCount", timelineScan.majorityAspectRatioFrameCount);
+        SetStringProperty(env, result, "inconsistentFrameName", timelineScan.inconsistentFrameName);
+        SetPathProperty(env, result, "inconsistentMetadataPath", timelineScan.inconsistentMetadataPath);
         return result;
     } catch (const std::exception& exception) {
         return ThrowAddonError(env, exception.what());
@@ -1423,6 +1466,7 @@ addon_value WriteStepFrame(addon_env env, addon_callback_info info) {
         }
 
         FrameWriteRequest request = ReadStepFrameWriteRequest(env, args[0]);
+        StorageMutation storageMutation;
 
         bool isArrayBuffer = false;
         Check(UxpAddonApis.uxp_addon_is_arraybuffer(env, args[1], &isArrayBuffer));
@@ -1504,6 +1548,7 @@ addon_value ScanRecordings(addon_env env, addon_callback_info info) {
         }
 
         const std::string outputDir = ReadScanRecordingsOutputDir(env, args[0]);
+        StorageMutation storageMutation;
         const fs::path recordingsRoot = GetRecordingsRootPath(outputDir);
         const RecordingSessionScanSummary scan = ScanRecordingSessions(recordingsRoot);
         return CreateRecordingsScanValue(env, recordingsRoot, scan);
@@ -1511,6 +1556,33 @@ addon_value ScanRecordings(addon_env env, addon_callback_info info) {
         return ThrowAddonError(env, exception.what());
     } catch (...) {
         return ThrowAddonError(env, "Unknown native scan_recordings error");
+    }
+}
+
+addon_value InspectRecordingProject(addon_env env, addon_callback_info info) {
+    try {
+        addon_value args[1] = {nullptr};
+        size_t argc = 1;
+        Check(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, args, nullptr, nullptr));
+        if (argc != 1) {
+            throw std::runtime_error("inspect_recording_project({ selectedPath }) expects 1 argument");
+        }
+        const std::string selectedPath = GetStringProperty(env, args[0], "selectedPath");
+        if (selectedPath.empty()) {
+            throw std::runtime_error("inspect_recording_project selectedPath is empty");
+        }
+        const RecordingProjectInspection inspection = InspectRecordingProjectPath(PathFromUtf8(selectedPath));
+        addon_value result = nullptr;
+        Check(UxpAddonApis.uxp_addon_create_object(env, &result));
+        SetStringProperty(env, result, "schema", "ok-record.project-inspection.v1");
+        SetStringProperty(env, result, "kind", inspection.kind);
+        SetPathProperty(env, result, "outputDir", inspection.outputDir);
+        SetStringProperty(env, result, "reason", inspection.reason);
+        return result;
+    } catch (const std::exception& exception) {
+        return ThrowAddonError(env, exception.what());
+    } catch (...) {
+        return ThrowAddonError(env, "Unknown native inspect_recording_project error");
     }
 }
 
@@ -1524,22 +1596,12 @@ addon_value ClearRecording(addon_env env, addon_callback_info info) {
         }
 
         const std::string outputDir = ReadScanRecordingsOutputDir(env, args[0]);
+        StorageMutation storageMutation;
         const fs::path recordingsRoot = GetRecordingsRootPath(outputDir);
         const fs::path framesDir = recordingsRoot / "frames";
-        const fs::path tempDir = recordingsRoot / "temp";
-        const fs::path exportsDir = recordingsRoot / "exports";
-        const fs::path logsDir = recordingsRoot / "logs";
         const fs::path manifestPath = recordingsRoot / "manifest.json";
 
-        fs::remove_all(framesDir);
-        fs::remove_all(tempDir);
-        if (fs::exists(manifestPath)) {
-            fs::remove(manifestPath);
-        }
-        fs::create_directories(framesDir);
-        fs::create_directories(tempDir);
-        fs::create_directories(exportsDir);
-        fs::create_directories(logsDir);
+        ClearRecordingTimeline(recordingsRoot);
 
         addon_value result = nullptr;
         Check(UxpAddonApis.uxp_addon_create_object(env, &result));
@@ -1566,18 +1628,32 @@ addon_value ExportSession(addon_env env, addon_callback_info info) {
         }
 
         const ExportRequest request = ReadExportRequest(env, args[0]);
-        TimelineExportFrameSetRequest frameSetRequest;
-        frameSetRequest.outputDir = request.outputDir;
-        frameSetRequest.aspectRatioMode = request.aspectRatioMode;
-        frameSetRequest.maxWidth = request.maxWidth;
-        const ExportFrameSet frameSet = BuildTimelineExportFrameSet(frameSetRequest);
-        NativeFfmpegExportRequest exportRequest;
-        exportRequest.targetDurationSeconds = request.targetDurationSeconds;
-        exportRequest.outputFps = request.outputFps;
-        exportRequest.crf = request.crf;
-        exportRequest.exportIdSuffix = FormatFrameName(frameSet.frames.back().frameIndex);
-        const NativeFfmpegExportResult exportResult = RunNativeFfmpegExport(frameSet, exportRequest);
-        return CreateNativeExportResultValue(env, request.sessionId, frameSet, exportRequest, exportResult);
+        auto tailRecovery = std::make_shared<TailRecoveryResult>();
+        return exportTasks.at(env)->Start(env,
+            [request, tailRecovery](const std::atomic_bool& cancelled, const ExportProgressCallback& progress) {
+                CheckExportCancelled(&cancelled);
+                TimelineExportFrameSetRequest frameSetRequest;
+                frameSetRequest.outputDir = request.outputDir;
+                frameSetRequest.aspectRatioMode = request.aspectRatioMode;
+                frameSetRequest.maxWidth = request.maxWidth;
+                const fs::path framesDir = GetRecordingsRootPath(request.outputDir) / "frames";
+                *tailRecovery = RecoverDamagedCommittedTail(framesDir, &cancelled);
+                CheckExportCancelled(&cancelled);
+                ExportFrameSet frameSet = BuildTimelineExportFrameSet(frameSetRequest, tailRecovery.get(), &cancelled);
+                NativeFfmpegExportRequest exportRequest;
+                exportRequest.targetDurationSeconds = request.targetDurationSeconds;
+                exportRequest.outputFps = request.outputFps;
+                exportRequest.crf = request.crf;
+                exportRequest.exportIdSuffix = FormatFrameName(frameSet.frames.back().frameIndex);
+                NativeFfmpegExportResult exportResult = RunNativeFfmpegExport(frameSet, exportRequest, &cancelled, progress);
+                return [sessionId = request.sessionId, frameSet = std::move(frameSet),
+                        exportRequest, exportResult = std::move(exportResult)](addon_env scriptEnv) {
+                    return CreateNativeExportResultValue(scriptEnv, sessionId, frameSet, exportRequest, exportResult);
+                };
+            },
+            [tailRecovery](addon_env scriptEnv, std::exception_ptr error) {
+                return CreateDeferredExportError(scriptEnv, error, *tailRecovery);
+            });
     } catch (const std::exception& exception) {
         return ThrowAddonError(env, exception.what());
     } catch (...) {
@@ -1595,22 +1671,80 @@ addon_value ExportSequence(addon_env env, addon_callback_info info) {
         }
 
         const SequenceExportRequest request = ReadSequenceExportRequest(env, args[0]);
-        SequenceExportFrameSetRequest frameSetRequest;
-        frameSetRequest.framesDir = request.framesDir;
-        frameSetRequest.aspectRatioMode = request.aspectRatioMode;
-        frameSetRequest.maxWidth = request.maxWidth;
-        const ExportFrameSet frameSet = BuildSequenceExportFrameSet(frameSetRequest);
-        NativeFfmpegExportRequest exportRequest;
-        exportRequest.targetDurationSeconds = request.targetDurationSeconds;
-        exportRequest.outputFps = request.outputFps;
-        exportRequest.crf = request.crf;
-        exportRequest.exportIdSuffix = frameSet.frames.back().frameName;
-        const NativeFfmpegExportResult exportResult = RunNativeFfmpegExport(frameSet, exportRequest);
-        return CreateNativeExportResultValue(env, "", frameSet, exportRequest, exportResult);
+        return exportTasks.at(env)->Start(env,
+            [request](const std::atomic_bool& cancelled, const ExportProgressCallback& progress) {
+                SequenceExportFrameSetRequest frameSetRequest;
+                frameSetRequest.framesDir = request.framesDir;
+                frameSetRequest.aspectRatioMode = request.aspectRatioMode;
+                frameSetRequest.maxWidth = request.maxWidth;
+                ExportFrameSet frameSet = BuildSequenceExportFrameSet(frameSetRequest, &cancelled);
+                NativeFfmpegExportRequest exportRequest;
+                exportRequest.targetDurationSeconds = request.targetDurationSeconds;
+                exportRequest.outputFps = request.outputFps;
+                exportRequest.crf = request.crf;
+                exportRequest.exportIdSuffix = frameSet.frames.back().frameName;
+                NativeFfmpegExportResult exportResult = RunNativeFfmpegExport(frameSet, exportRequest, &cancelled, progress);
+                return [frameSet = std::move(frameSet), exportRequest,
+                        exportResult = std::move(exportResult)](addon_env scriptEnv) {
+                    return CreateNativeExportResultValue(scriptEnv, "", frameSet, exportRequest, exportResult);
+                };
+            },
+            [](addon_env scriptEnv, std::exception_ptr error) {
+                return CreateDeferredExportError(scriptEnv, error, {});
+            });
     } catch (const std::exception& exception) {
         return ThrowAddonError(env, exception.what());
     } catch (...) {
         return ThrowAddonError(env, "Unknown native export_sequence error");
+    }
+}
+
+addon_value GetExportProgress(addon_env env, addon_callback_info info) {
+    try {
+        addon_value args[1] = {nullptr};
+        size_t argc = 1;
+        Check(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, args, nullptr, nullptr));
+        if (argc != 0) {
+            throw std::runtime_error("get_export_progress() expects no arguments");
+        }
+        const ExportTaskProgress progress = exportTasks.at(env)->Progress();
+        const char* phase = "idle";
+        switch (progress.phase) {
+            case ExportPhase::Preparing: phase = "preparing"; break;
+            case ExportPhase::Encoding: phase = "encoding"; break;
+            case ExportPhase::Finishing: phase = "finishing"; break;
+            case ExportPhase::Idle: break;
+        }
+        addon_value result = nullptr;
+        Check(UxpAddonApis.uxp_addon_create_object(env, &result));
+        SetStringProperty(env, result, "schema", "ok-record.export-task-progress.v1");
+        SetStringProperty(env, result, "phase", phase);
+        SetNumberProperty(env, result, "elapsedSeconds", progress.elapsedSeconds);
+        SetExportProgressProperties(env, result, progress.encoding);
+        return result;
+    } catch (const std::exception& exception) {
+        return ThrowAddonError(env, exception.what());
+    } catch (...) {
+        return ThrowAddonError(env, "Unknown native get_export_progress error");
+    }
+}
+
+addon_value CancelExport(addon_env env, addon_callback_info info) {
+    try {
+        addon_value args[1] = {nullptr};
+        size_t argc = 1;
+        Check(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, args, nullptr, nullptr));
+        if (argc != 0) {
+            throw std::runtime_error("cancel_export() expects no arguments");
+        }
+        exportTasks.at(env)->Cancel();
+        addon_value result = nullptr;
+        Check(UxpAddonApis.uxp_addon_get_undefined(env, &result));
+        return result;
+    } catch (const std::exception& exception) {
+        return ThrowAddonError(env, exception.what());
+    } catch (...) {
+        return ThrowAddonError(env, "Unknown native cancel_export error");
     }
 }
 
@@ -1629,19 +1763,23 @@ void ExportFunction(addon_env env, addon_value exports, const addon_apis& addonA
 }
 
 addon_value Init(addon_env env, addon_value exports, const addon_apis& addonAPIs) {
+    exportTasks.emplace(env, std::make_unique<ExportTask>());
     ExportFunction(env, exports, addonAPIs, "ping", Ping);
     ExportFunction(env, exports, addonAPIs, "write_frame", WriteFrame);
     ExportFunction(env, exports, addonAPIs, "write_step_frame", WriteStepFrame);
     ExportFunction(env, exports, addonAPIs, "scan_recordings", ScanRecordings);
+    ExportFunction(env, exports, addonAPIs, "inspect_recording_project", InspectRecordingProject);
     ExportFunction(env, exports, addonAPIs, "scan_sequence", ScanSequence);
     ExportFunction(env, exports, addonAPIs, "clear_recording", ClearRecording);
     ExportFunction(env, exports, addonAPIs, "export_session", ExportSession);
     ExportFunction(env, exports, addonAPIs, "export_sequence", ExportSequence);
+    ExportFunction(env, exports, addonAPIs, "get_export_progress", GetExportProgress);
+    ExportFunction(env, exports, addonAPIs, "cancel_export", CancelExport);
     return exports;
 }
 
 void Terminate(addon_env env) {
-    (void)env;
+    exportTasks.erase(env);
 }
 
 }  // namespace

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -28,6 +30,23 @@ struct CommittedFrameRecord {
     fs::path framePath;
     fs::path metadataPath;
     std::string metadataJson;
+};
+
+struct QuarantinedTailFrame {
+    uint32_t frameIndex = 0;
+    fs::path framePath;
+    fs::path metadataPath;
+    std::string reason;
+};
+
+struct TailRecoveryResult {
+    fs::path quarantineDir;
+    std::vector<QuarantinedTailFrame> frames;
+};
+
+struct PreservedWriteArtifacts {
+    fs::path quarantineDir;
+    std::vector<fs::path> paths;
 };
 
 struct RecordingSessionScanResult {
@@ -67,6 +86,7 @@ struct InvalidRecordingSessionScanResult {
 struct RecordingSessionScanSummary {
     std::vector<RecordingSessionScanResult> sessions;
     std::vector<InvalidRecordingSessionScanResult> invalidSessions;
+    TailRecoveryResult tailRecovery;
 };
 
 struct FrameMetadata {
@@ -110,10 +130,18 @@ bool IsJpegFrameStorage(const FrameStorageSpec& storageSpec);
 bool IsPngFrameStorage(const FrameStorageSpec& storageSpec);
 FrameStorageSpec NormalizeFrameStorageSpec(const FrameStorageSpec& storageSpec);
 bool ParseFrameIndex(const fs::path& framePath, uint32_t& frameIndex);
+uint32_t FindNextFrameIndex(const std::vector<CommittedFrameRecord>& frames);
 uint32_t FindNextFrameIndex(const fs::path& framesDir);
-std::vector<CommittedFrameRecord> CollectCommittedFrames(const fs::path& framesDir);
+std::vector<CommittedFrameRecord> CollectCommittedFrames(
+    const fs::path& framesDir,
+    const std::atomic_bool* cancelled = nullptr);
+TailRecoveryResult RecoverDamagedCommittedTail(
+    const fs::path& framesDir,
+    const std::atomic_bool* cancelled = nullptr);
+void ClearRecordingTimeline(const fs::path& sessionRoot);
+PreservedWriteArtifacts PreserveUncommittedWriteArtifacts(
+    const fs::path& framesDir, uint32_t frameIndex);
 std::vector<fs::path> CollectOrphanFramePaths(const fs::path& framesDir);
-void RemoveOrphanFrameFilesForIndex(const fs::path& framesDir, uint32_t frameIndex);
 void ValidateCommittedFrameRecord(const CommittedFrameRecord& frame);
 std::string BuildManifestJsonFromCommittedFrames(
     const std::string& sessionId,
@@ -124,8 +152,13 @@ std::string BuildManifestJsonFromCommittedFrames(
 void RebuildManifestFromCommittedFrames(
     const fs::path& sessionRoot,
     const std::vector<CommittedFrameRecord>& frames);
+RecordingSessionScanResult SummarizeRecordingSession(
+    const fs::path& sessionRoot,
+    const std::vector<CommittedFrameRecord>& frames,
+    const std::vector<fs::path>& orphanFramePaths);
 RecordingSessionScanSummary ScanRecordingSessions(const fs::path& recordingsRoot);
 FrameMetadata ReadFrameMetadata(const std::string& metadataJson);
+bool IsRecordingManifestJson(const std::string& manifestJson);
 FrameStorageSpec GetFrameStorageSpecFromMetadata(const FrameMetadata& metadata);
 bool IsEightBitRgbSourceFormat(const std::string& pixelFormat, uint32_t components, uint32_t componentSize);
 bool IsEightBitRgbSourceMetadata(const FrameMetadata& metadata);

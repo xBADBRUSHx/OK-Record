@@ -106,6 +106,7 @@
     <ClCompile Include="..\src\export_frame_set.cpp" />
     <ClCompile Include="..\src\export_progress.cpp" />
     <ClCompile Include="..\src\export_runner.cpp" />
+    <ClCompile Include="..\src\export_task.cpp" />
     <ClCompile Include="..\src\module.cpp" />
     <ClCompile Include="..\src\storage_recovery.cpp" />
   </ItemGroup>

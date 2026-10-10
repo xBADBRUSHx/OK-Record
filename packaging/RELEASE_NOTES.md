@@ -1,5 +1,46 @@
 # OK-Record Release Notes
 
+## OK-Record v1.0.9 - 2026-10-10
+
+### 中文
+
+- 改善 CMYK 和 16 位文档的 RGB 合成采样，原文档模式、图层和历史记录保持不变。
+- 优化取色等未改变画布内容时的采样判断，减少不必要的采样。
+- 改善异常中断后末尾损坏帧的识别和恢复，保留隔离文件与恢复信息。
+- 视频在后台导出，显示实际进度和已用时间；完成提示可直接打开导出目录。
+- 稳定步骤图保存时的文档绑定和录制状态，改善录制目录识别及错误诊断。
+
+### English
+
+- Improve RGB composite capture for CMYK and 16-bit documents without changing the source document mode, layers or history.
+- Avoid unnecessary samples for color changes that do not modify the canvas.
+- Improve recovery of a confirmed damaged recording tail after interruption, preserving quarantined files and recovery details.
+- Export video in the background with actual progress and elapsed time, followed by a concise completion dialog and folder action.
+- Stabilize step-image document binding and recording state, and improve export-source detection and failure diagnostics.
+
+## Internal 1.0.9 candidate - export experience (2026-10-10)
+
+- Export runs as a background native task with real progress and elapsed time; 100% means the MP4 is saved. Hiding the panel keeps the job; plugin shutdown cancels unfinished work and preserves input frames.
+- Replace the verbose success alert with “视频已导出” and Open export folder / OK actions. Recovery details and troubleshooting logs remain available.
+- Keep step-image saving separate from recording/paused state and bind its source document and output directory throughout asynchronous capture.
+- Retain the accepted 1.0.8 CMYK, recovery, export-source and diagnostic fixes. Installation and real artwork acceptance are separate from source/package verification.
+
+## Internal 1.0.8 candidate - review fixes (2026-10-10)
+
+- Clear recording retires interrupted recovery plans while retaining quarantined originals; incomplete clears require an explicit retry.
+- Validate complete metadata JSON and reuse the validated frame snapshot within each write.
+- Preserve native timeline recovery when selecting a recording directory for export. Add an explicit “使用当前录制时间线” action for returning from an external source.
+- Report initial capture failures once, log manual failures with capture phase/width, and retain recovery details when a later export step fails.
+- Share safe package-target validation between Windows and macOS; apply macOS candidate versions before payload hashing.
+- Includes the previous CMYK and reliability candidate changes. Customer reproduction of Code 1000 and installed real-artwork acceptance remain pending; this is not a public release.
+
+## Unreleased - CMYK capture fix (2026-10-09)
+
+- Request RGB snapshots without changing the original document; fixes the reproduced Photoshop 25.12 crash when reading default CMYK image data.
+- Preserve 16-bit composite transparency by reading at source depth and quantizing returned RGB/alpha to the native 8-bit frame format.
+- Validate returned image metadata before reading pixel buffers; unsupported 32-bit HDR documents show an explicit error.
+- Public release metadata remains unchanged while creator/customer acceptance is pending.
+
 ## OK-Record v1.0.5 - 2026-09-25
 
 ### 中文
@@ -127,3 +168,10 @@ Known limitations:
 - macOS builds must be produced and tested on a real Mac.
 - FFmpeg is bundled only in the `with-ffmpeg` package variant.
 - Live export cancellation and explicit FFmpeg path configuration are not included in this build.
+
+## Internal reliability candidate 1.0.7 (not published)
+
+- Exclude application color settings from scheduled canvas-change capture.
+- Preserve deferred capture intent; native write failures cannot be swallowed as host modal collisions.
+- Preserve damaged terminal frames and interrupted write artifacts before resuming/exporting a valid timeline.
+- Persist the latest fatal capture stage; diagnostic tool 1.1.0 includes it. Code 1000 root cause still requires a real interaction report.

@@ -38,6 +38,20 @@ const DOCUMENT_CHANGE_EVENTS = Object.freeze([
   "close",
 ]);
 
+function isCanvasChangeEvent(eventName, descriptor) {
+  if (eventName !== "set" || !descriptor || !Array.isArray(descriptor._target)) {
+    return true;
+  }
+  const targets = descriptor._target;
+  // Color picking changes application state, without changing document pixels.
+  const color = targets[0];
+  if (!color || !["foregroundColor", "backgroundColor"].includes(color._property)) {
+    return true;
+  }
+  return !((targets.length === 1 && color._ref === "color") ||
+    (targets.length === 2 && color._ref === "property" && targets[1] && targets[1]._ref === "application"));
+}
+
 function shouldSkipScheduledCaptureState(recorderState, options) {
   const force = Boolean(options && options.force);
   return !force &&
@@ -89,6 +103,7 @@ function isHostModalCollisionError(error) {
 
 module.exports = {
   DOCUMENT_CHANGE_EVENTS,
+  isCanvasChangeEvent,
   shouldSkipScheduledCaptureState,
   createSkippedCapturePatch,
   didDocumentChangeDuringCapture,

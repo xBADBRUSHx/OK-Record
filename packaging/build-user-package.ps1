@@ -7,6 +7,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -41,14 +42,71 @@ function Copy-UserPackageFile {
     Copy-Item -LiteralPath $SourcePath -Destination $DestinationPath -Force
 }
 
-$updateManifestPath = Join-Path $repoRoot "docs\update.json"
-if (-not (Test-Path -LiteralPath $updateManifestPath -PathType Leaf)) {
-    throw "Update manifest not found: $updateManifestPath"
+function Read-CcxJsonEntry {
+    param(
+        [System.IO.Compression.ZipArchive]$Archive,
+        [string]$ArchivePath,
+        [string]$EntryName
+    )
+
+    $entries = @($Archive.Entries | Where-Object { $_.FullName -ceq $EntryName })
+    if ($entries.Count -ne 1) {
+        throw "CCX must contain exactly one root $EntryName entry: $ArchivePath"
+    }
+    $reader = [System.IO.StreamReader]::new($entries[0].Open(), [System.Text.Encoding]::UTF8, $true)
+    try {
+        return ($reader.ReadToEnd() | ConvertFrom-Json)
+    } finally {
+        $reader.Dispose()
+    }
 }
-$updateManifest = Get-Content -LiteralPath $updateManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$version = [string]$updateManifest.version
-if (-not $version) {
-    throw "Update manifest version is empty."
+
+function Read-CcxMetadata {
+    param(
+        [string]$Path,
+        [bool]$ExpectBundledFfmpeg
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Missing user-package input file: $Path"
+    }
+    $archive = [System.IO.Compression.ZipFile]::OpenRead([System.IO.Path]::GetFullPath($Path))
+    try {
+        $manifest = Read-CcxJsonEntry -Archive $archive -ArchivePath $Path -EntryName "manifest.json"
+        $releaseManifest = Read-CcxJsonEntry -Archive $archive -ArchivePath $Path -EntryName "release-manifest.json"
+        $version = [string]$manifest.version
+        if ([string]::IsNullOrWhiteSpace($version) -or
+            [string]$manifest.id -cne "com.badbrush.okrecord" -or
+            [string]$manifest.name -cne "OK-Record" -or
+            [string]$manifest.addon.name -cne "ok-record-addon.uxpaddon" -or
+            [string]$releaseManifest.schema -cne "ok-record.release-manifest.v1" -or
+            [string]$releaseManifest.packageVersion -cne $version -or
+            [string]$releaseManifest.pluginId -cne [string]$manifest.id -or
+            [string]$releaseManifest.pluginName -cne [string]$manifest.name -or
+            [string]$releaseManifest.addonName -cne [string]$manifest.addon.name) {
+            throw "CCX product identity or version does not match its release manifest: $Path"
+        }
+        $bundle = $releaseManifest.bundledFfmpeg
+        if ($null -eq $bundle -or
+            $null -eq $bundle.PSObject.Properties["included"] -or
+            $bundle.included -isnot [bool] -or
+            $bundle.included -ne $ExpectBundledFfmpeg) {
+            throw "CCX FFmpeg variant does not match its user-package role: $Path"
+        }
+        $runtimeEntries = @($archive.Entries | Where-Object { $_.FullName -ceq "vendor/ffmpeg/win/x64/ffmpeg.exe" })
+        if ($ExpectBundledFfmpeg) {
+            if ($runtimeEntries.Count -ne 1 -or
+                [string]$bundle.runtimePath -cne "vendor/ffmpeg/win/x64/ffmpeg.exe" -or
+                @($archive.Entries | Where-Object { $_.FullName -like "vendor/ffmpeg/licenses/*" -and -not $_.FullName.EndsWith("/") }).Count -eq 0) {
+                throw "Bundled CCX is missing its FFmpeg runtime or license: $Path"
+            }
+        } elseif ($runtimeEntries.Count -ne 0) {
+            throw "Lightweight CCX unexpectedly contains bundled FFmpeg: $Path"
+        }
+        return [pscustomobject]@{ Version = $version; PluginId = [string]$manifest.id }
+    } finally {
+        $archive.Dispose()
+    }
 }
 
 if (-not $LiteInstallerPath) {
@@ -57,6 +115,12 @@ if (-not $LiteInstallerPath) {
 if (-not $BundledInstallerPath) {
     $BundledInstallerPath = Join-Path $OutputRoot "OK-Record_with-ffmpeg.ccx"
 }
+$liteMetadata = Read-CcxMetadata -Path $LiteInstallerPath -ExpectBundledFfmpeg $false
+$bundledMetadata = Read-CcxMetadata -Path $BundledInstallerPath -ExpectBundledFfmpeg $true
+if ($liteMetadata.Version -cne $bundledMetadata.Version -or $liteMetadata.PluginId -cne $bundledMetadata.PluginId) {
+    throw "User-package installers must have the same plugin identity and version."
+}
+$version = $liteMetadata.Version
 if (-not $PackageName) {
     $PackageName = "OK-Record_v${version}_User-Package"
 }

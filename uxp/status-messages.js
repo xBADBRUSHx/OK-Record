@@ -181,9 +181,8 @@ function formatError(error) {
     message.includes("Current export only supports frames captured from 8-bit RGB or RGBA source pixels")
   ) {
     return [
-      "当前文档不是 OK-Record 可录制的 8 位 RGB 像素格式。",
-      "请在 Photoshop 菜单 图像 > 模式 中确认：RGB 颜色、8 位/通道。",
-      "如果正在处理 16/32 位或 CMYK/Lab/灰度文档，建议先复制或另存后再转换，避免影响原文件。",
+      "当前帧像素格式不符合保存或导出所需的 8 位 RGB 格式。",
+      "请将错误详情与诊断包发送给开发者，检查像素转换或已有序列帧。",
     ].join("\n");
   }
   return message;

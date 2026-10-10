@@ -9,6 +9,19 @@ const scheduler = require(path.join(repoRoot, "uxp", "recorder-scheduler.js"));
 
 const recordingState = contract.recorderStates.find((state) => state === "Recording");
 
+for (const color of ["foregroundColor", "backgroundColor"]) {
+  assert.strictEqual(scheduler.isCanvasChangeEvent("set", { _target: [{ _ref: "color", _property: color }], source: "photoshopPicker" }), false);
+  const descriptor = { _target: [{ _ref: "property", _property: color }, { _ref: "application" }] };
+  assert.strictEqual(scheduler.isCanvasChangeEvent("set", descriptor), false);
+  assert.strictEqual(scheduler.isCanvasChangeEvent("paint", descriptor), true);
+}
+for (const descriptor of [undefined, {}, { _target: [{ _ref: "layer" }] },
+  { _target: [{ _ref: "property", _property: "opacity" }, { _ref: "layer" }] },
+  { _target: [{ _ref: "property", _property: "foregroundColor" }, { _ref: "document" }] }]) {
+  assert.strictEqual(scheduler.isCanvasChangeEvent("set", descriptor), true, "unknown/document settings must retain change detection");
+}
+assert.strictEqual(scheduler.isHostModalCollisionError({ number: 1000, message: "无法使用画笔工具，^0。" }), false);
+
 assert.deepStrictEqual(
   scheduler.DOCUMENT_CHANGE_EVENTS,
   contract.scheduler.documentChangeEvents,

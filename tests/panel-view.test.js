@@ -3,7 +3,7 @@ const path = require("path");
 
 const repoRoot = path.resolve(__dirname, "..");
 const panelView = require(path.join(repoRoot, "uxp", "panel-view.js"));
-const { MockDocument, hasClass, textOf } = require("./helpers/mock-dom");
+const { MockDocument, MockEvent, hasClass, textOf } = require("./helpers/mock-dom");
 
 function makeHandlers() {
   return new Proxy({}, {
@@ -178,8 +178,13 @@ function assertExportGroup(group, refs) {
   assert(hasClass(body.children[3], "ok-record-field"), "quality presets must sit above export action buttons");
   assert(hasClass(body.children[4], "ok-record-export-action-row-gap"), "quality presets and export directory row must use an explicit zero-height spacer node");
   assert(hasClass(body.children[5], "ok-record-directory-row"), "export directory actions must be paired as one compact row");
-  assert(hasClass(body.children[6], "ok-record-export-button-row-gap"), "export video button must sit 12px under the export directory row");
-  assert(hasClass(body.children[7], "ok-record-button-row"), "export video button must occupy the final full row");
+  assert(hasClass(body.children[6], "ok-record-directory-row"), "return to the current timeline must be an explicit export source action");
+  assert(hasClass(body.children[7], "ok-record-export-button-row-gap"), "export video button must sit 12px under the source actions");
+  assert(hasClass(body.children[8], "ok-record-button-row"), "export video button must occupy the final full row");
+  assert.strictEqual(body.children[9], refs.exportProgressNodes.root, "export progress must sit immediately below the export button");
+  assert.strictEqual(refs.exportProgressNodes.root.style.display, "none", "idle export progress must be hidden");
+  assert.strictEqual(refs.exportProgressNodes.track.getAttribute("role"), "progressbar");
+  assert.strictEqual(refs.exportProgressNodes.track.getAttribute("aria-label"), "视频导出进度");
 
   assert.deepStrictEqual(
     group.querySelectorAll(".ok-record-field-label").map(textOf),
@@ -197,6 +202,7 @@ function assertExportGroup(group, refs) {
   assert.strictEqual(refs.exportButtonNode.querySelector(".ok-record-export-indicator-slot"), null, "idle export button must not reserve a status indicator slot");
   assert.strictEqual(refs.exportButtonNode.querySelector(".ok-record-export-indicator"), null, "idle export button must not show a neutral status dot");
   assert.strictEqual(textOf(refs.chooseExportSequenceDirButtonNode), "选择序列帧目录");
+  assert.strictEqual(textOf(refs.useCurrentRecordingTimelineButtonNode), "使用当前录制时间线");
   assert.strictEqual(textOf(refs.openExportFolderButtonNode), "打开导出目录");
   assert.strictEqual(refs.exportHoldSecondsInputNode.value, "0.1");
   assert.strictEqual(refs.exportDurationMinutesInputNode.value, "0");
@@ -369,5 +375,150 @@ function testLabelRenderers() {
   assert.strictEqual(textOf(failureButton), "导出视频（失败）");
 }
 
-testRenderPanel();
-testLabelRenderers();
+function testExportProgress() {
+  const document = new MockDocument();
+  global.document = document;
+  const { exportProgressNodes: nodes } = panelView.renderPanel(makeRenderOptions(document));
+
+  panelView.renderExportProgress(nodes, {
+    active: true,
+    phase: "preparing",
+    elapsedSeconds: 3,
+    progressPercent: 100,
+  });
+  assert.strictEqual(nodes.root.style.display, "block");
+  assert.strictEqual(textOf(nodes.label), "正在准备…　已用时 0:03");
+  assert.strictEqual(nodes.track.getAttribute("aria-valuenow"), null, "preparation has no measured percentage");
+  assert.strictEqual(nodes.fill.style.width, "0%");
+
+  panelView.renderExportProgress(nodes, {
+    active: true,
+    phase: "encoding",
+    elapsedSeconds: 65.8,
+    progressPercent: 42.9,
+  });
+  assert.strictEqual(textOf(nodes.label), "正在导出 42%　已用时 1:05");
+  assert.strictEqual(nodes.track.getAttribute("aria-valuenow"), "42");
+  assert.strictEqual(nodes.fill.style.width, "42%");
+  assert.strictEqual(nodes.track.getAttribute("aria-valuetext"), textOf(nodes.label));
+
+  panelView.renderExportProgress(nodes, { active: true, phase: "encoding" });
+  assert.strictEqual(textOf(nodes.label), "正在导出…", "missing measurements must not become a fabricated 0% or elapsed time");
+  assert.strictEqual(nodes.track.getAttribute("aria-valuenow"), null);
+
+  panelView.renderExportProgress(nodes, {
+    active: true,
+    phase: "encoding",
+    elapsedSeconds: 66,
+    progressPercent: 100,
+  });
+  assert.strictEqual(nodes.track.getAttribute("aria-valuenow"), "99", "encoding cannot announce completion before the final file is published");
+
+  panelView.renderExportProgress(nodes, {
+    active: true,
+    phase: "finishing",
+    elapsedSeconds: 68,
+    progressPercent: 100,
+  });
+  assert.strictEqual(textOf(nodes.label), "正在保存视频…　已用时 1:08");
+  assert.strictEqual(nodes.track.getAttribute("aria-valuenow"), "99", "saving the file must remain below 100%");
+
+  panelView.renderExportProgress(nodes, {
+    completed: true,
+    phase: "idle",
+    elapsedSeconds: 70,
+    progressPercent: 0,
+  });
+  assert.strictEqual(textOf(nodes.label), "视频已导出");
+  assert.strictEqual(nodes.track.getAttribute("aria-valuenow"), "100");
+  assert.strictEqual(nodes.fill.style.width, "100%");
+
+  panelView.renderExportProgress(nodes, { active: false, completed: false });
+  assert.strictEqual(nodes.root.style.display, "none");
+  assert.strictEqual(nodes.track.getAttribute("aria-valuenow"), null);
+}
+
+function createDialogDocument() {
+  const document = new MockDocument();
+  const createElement = document.createElement.bind(document);
+  document.createElement = (tagName) => {
+    const element = createElement(tagName);
+    if (tagName === "dialog") {
+      element.uxpShowModal = (options) => {
+        element.modalOptions = options;
+        return new Promise((resolve, reject) => {
+          element.settleModal = () => {
+            if (!element.parentNode) {
+              reject(new Error("The node has been detached from the dom tree."));
+            } else {
+              resolve(element.returnValue);
+            }
+          };
+        });
+      };
+      element.close = (value) => {
+        element.returnValue = value;
+      };
+    }
+    return element;
+  };
+  return document;
+}
+
+async function testExportSuccessDialog() {
+  for (const [buttonClass, expected] of [
+    ["ok-record-export-success-open", "open"],
+    ["ok-record-export-success-ok", "ok"],
+  ]) {
+    const document = createDialogDocument();
+    global.document = document;
+    const handle = panelView.createExportSuccessDialog();
+    const dialog = document.querySelector("dialog");
+    assert(dialog, "success dialog must attach to the document while open");
+    assert.strictEqual(textOf(dialog.querySelector(".ok-record-export-success-title")), "视频已导出");
+    assert.strictEqual(dialog.modalOptions.title, "OK-Record");
+    dialog.querySelector(`.${buttonClass}`).dispatchEvent(new MockEvent("click"));
+    assert.strictEqual(document.querySelector("dialog"), dialog, "button close must keep UXP's dialog attached until modal settlement");
+    dialog.settleModal();
+    assert.strictEqual(await handle.result, expected);
+    assert.strictEqual(document.querySelector("dialog"), null, "settled success dialog must remove its DOM");
+    handle.close();
+  }
+
+  const escapeDocument = createDialogDocument();
+  global.document = escapeDocument;
+  const escapeHandle = panelView.createExportSuccessDialog();
+  const escapeDialog = escapeDocument.querySelector("dialog");
+  const cancel = new MockEvent("cancel");
+  escapeDialog.dispatchEvent(cancel);
+  assert.strictEqual(cancel.defaultPrevented, true, "Escape must use the explicit OK close action");
+  assert.strictEqual(escapeDocument.querySelector("dialog"), escapeDialog);
+  escapeDialog.settleModal();
+  assert.strictEqual(await escapeHandle.result, "ok");
+  assert.strictEqual(escapeDocument.querySelector("dialog"), null);
+
+  const disposeDocument = createDialogDocument();
+  global.document = disposeDocument;
+  const disposeHandle = panelView.createExportSuccessDialog();
+  const disposeDialog = disposeDocument.querySelector("dialog");
+  disposeHandle.close();
+  disposeHandle.close();
+  assert.strictEqual(disposeDocument.querySelector("dialog"), disposeDialog, "disposal must leave UXP's node attached until modal settlement");
+  panelView.renderPanel(makeRenderOptions(disposeDocument));
+  assert.strictEqual(disposeDocument.querySelector("dialog"), disposeDialog, "panel remount must preserve a closing UXP dialog");
+  disposeDialog.settleModal();
+  assert.strictEqual(await disposeHandle.result, "dispose");
+  assert.strictEqual(disposeDocument.querySelector("dialog"), null, "modal settlement must remove the dialog after remount");
+}
+
+async function main() {
+  testRenderPanel();
+  testLabelRenderers();
+  testExportProgress();
+  await testExportSuccessDialog();
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

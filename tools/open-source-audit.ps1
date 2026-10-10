@@ -8,6 +8,7 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
 $candidateFiles = git ls-files --cached --others --exclude-standard
+$untrackedFiles = @(git ls-files --others --exclude-standard)
 $pathPatterns = @(
     '(^|/)dist/',
     '(^|/)native/(win/x64|mac)/',
@@ -58,14 +59,20 @@ $secretPatterns = @(
 )
 
 foreach ($pattern in $secretPatterns) {
-    $matches = git grep -n -I -i -E $pattern -- . 2>$null
-    if ($LASTEXITCODE -eq 0 -and $matches) {
+    $matches = @(& git grep -n -I -i -E $pattern -- . 2>$null)
+    if ($untrackedFiles.Count -gt 0) {
+        $matches += @(& git grep --no-index -n -I -i -E $pattern -- @untrackedFiles 2>$null)
+    }
+    if ($matches.Count -gt 0) {
         Write-Error ("Potential secret pattern found:`n$matches")
     }
 }
 
-$localPathMatches = git grep -n -I -E 'C:\\Users\\|E:\\\\|/Users/[^/ ]+' -- . 2>$null
-if ($LASTEXITCODE -eq 0 -and $localPathMatches) {
+$localPathMatches = @(& git grep -n -I -E 'C:\\Users\\|E:\\\\|/Users/[^/ ]+' -- . 2>$null)
+if ($untrackedFiles.Count -gt 0) {
+    $localPathMatches += @(& git grep --no-index -n -I -E 'C:\\Users\\|E:\\\\|/Users/[^/ ]+' -- @untrackedFiles 2>$null)
+}
+if ($localPathMatches.Count -gt 0) {
     $localPathMatches = $localPathMatches | Where-Object { $_ -notlike 'tools/open-source-audit.ps1:*' }
 }
 if ($localPathMatches) {

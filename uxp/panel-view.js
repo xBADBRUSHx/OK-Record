@@ -416,6 +416,72 @@ function createRecordingGroup({ refs, state, ranges, handlers }) {
   return group;
 }
 
+function createExportProgress() {
+  const root = document.createElement("div");
+  root.className = "ok-record-export-progress";
+  root.style.display = "none";
+
+  const label = document.createElement("div");
+  label.className = "ok-record-export-progress-label";
+
+  const track = document.createElement("div");
+  track.className = "ok-record-export-progress-track";
+  track.setAttribute("role", "progressbar");
+  track.setAttribute("aria-label", "视频导出进度");
+  track.setAttribute("aria-valuemin", "0");
+  track.setAttribute("aria-valuemax", "100");
+
+  const fill = document.createElement("div");
+  fill.className = "ok-record-export-progress-fill";
+  track.appendChild(fill);
+  appendChildren(root, [label, track]);
+  return { root, label, track, fill };
+}
+
+function renderExportProgress(nodes, state = {}) {
+  if (!nodes) {
+    return;
+  }
+
+  const visible = Boolean(state.active || state.completed);
+  nodes.root.style.display = visible ? "block" : "none";
+  if (!visible) {
+    nodes.track.removeAttribute("aria-valuenow");
+    nodes.track.removeAttribute("aria-valuetext");
+    return;
+  }
+
+  const elapsedSeconds = Number.isFinite(state.elapsedSeconds) ?
+    Math.max(0, Math.floor(state.elapsedSeconds)) : null;
+  const elapsed = elapsedSeconds === null ? "" :
+    `${Math.floor(elapsedSeconds / 60)}:${String(elapsedSeconds % 60).padStart(2, "0")}`;
+  const reportedPercent = Number.isFinite(state.progressPercent) ?
+    Math.max(0, Math.min(99, Math.floor(state.progressPercent))) : null;
+
+  let phaseText;
+  let percent = reportedPercent;
+  if (state.completed) {
+    phaseText = "视频已导出";
+    percent = 100;
+  } else if (state.phase === "preparing") {
+    phaseText = "正在准备…";
+    percent = null;
+  } else if (state.phase === "finishing") {
+    phaseText = "正在保存视频…";
+  } else {
+    phaseText = percent === null ? "正在导出…" : `正在导出 ${percent}%`;
+  }
+
+  nodes.label.textContent = state.active && elapsed ? `${phaseText}　已用时 ${elapsed}` : phaseText;
+  nodes.fill.style.width = `${percent === null ? 0 : percent}%`;
+  nodes.track.setAttribute("aria-valuetext", nodes.label.textContent);
+  if (percent === null) {
+    nodes.track.removeAttribute("aria-valuenow");
+  } else {
+    nodes.track.setAttribute("aria-valuenow", String(percent));
+  }
+}
+
 function createExportGroup({ refs, state, ranges, presets, buttonStates, handlers }) {
   const holdSecondsField = createSecondField({
     label: "每帧停留",
@@ -445,13 +511,19 @@ function createExportGroup({ refs, state, ranges, presets, buttonStates, handler
   refs.captureResolutionPresetSelectNode = qualityPresetField.resolutionSelect;
 
   refs.chooseExportSequenceDirButtonNode = createButton("选择序列帧目录", handlers.onChooseExportSequenceDir);
+  refs.useCurrentRecordingTimelineButtonNode = createButton("使用当前录制时间线", handlers.onUseCurrentRecordingTimeline);
   refs.exportButtonNode = createControlButton("导出视频", handlers.onExportSession, "ok-record-export-status-button");
   renderExportStatusLabel(refs.exportButtonNode, buttonStates.export);
+  refs.exportProgressNodes = createExportProgress();
   refs.openExportFolderButtonNode = createButton("打开导出目录", handlers.onOpenExportFolder);
   const exportActionRow = createButtonRow([refs.exportButtonNode]);
   const exportDirectoryRow = createButtonRow(
     [refs.chooseExportSequenceDirButtonNode, refs.openExportFolderButtonNode],
     "ok-record-directory-row",
+  );
+  const currentTimelineRow = createButtonRow(
+    [refs.useCurrentRecordingTimelineButtonNode],
+    "ok-record-directory-row ok-record-current-timeline-row",
   );
 
   const group = createPanelGroup("导出设置", [
@@ -461,8 +533,10 @@ function createExportGroup({ refs, state, ranges, presets, buttonStates, handler
     qualityPresetField.field,
     createSpacer("ok-record-export-action-row-gap", "div"),
     exportDirectoryRow,
+    currentTimelineRow,
     createSpacer("ok-record-export-button-row-gap", "div"),
     exportActionRow,
+    refs.exportProgressNodes.root,
   ]);
   group.classList.add("ok-record-export-group");
   return group;
@@ -498,7 +572,12 @@ function createExportNoticePanel({ refs, handlers }) {
 function renderPanel(options) {
   const refs = {};
   const body = options.body;
-  clearChildren(body);
+  // UXP settles uxpShowModal after close(); detaching its node here rejects that promise.
+  for (const child of Array.from(body.children)) {
+    if (child.tagName !== "DIALOG" || !child.classList.contains("ok-record-export-success-dialog")) {
+      body.removeChild(child);
+    }
+  }
 
   const style = document.createElement("style");
   style.textContent = options.styles;
@@ -558,6 +637,60 @@ function hideExportNotice(refs) {
   }
 }
 
+function createExportSuccessDialog() {
+  const dialog = document.createElement("dialog");
+  dialog.className = "ok-record-export-success-dialog";
+  dialog.setAttribute("aria-labelledby", "ok-record-export-success-title");
+
+  const title = document.createElement("div");
+  title.className = "ok-record-export-success-title";
+  title.id = "ok-record-export-success-title";
+  title.setAttribute("id", title.id);
+  title.textContent = "视频已导出";
+
+  let closed = false;
+  const finish = (value) => {
+    if (!closed) {
+      dialog.close(value);
+      closed = true;
+    }
+  };
+  const actions = document.createElement("div");
+  actions.className = "ok-record-export-success-actions";
+  const openButton = createButton("打开导出目录", () => finish("open"), "ok-record-export-success-open");
+  const okButton = createButton("确定", () => finish("ok"), "ok-record-export-success-ok");
+  appendChildren(actions, [openButton, okButton]);
+  appendChildren(dialog, [title, actions]);
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    finish("ok");
+  });
+
+  document.body.appendChild(dialog);
+  const cleanup = () => {
+    if (dialog.parentNode) {
+      dialog.parentNode.removeChild(dialog);
+    }
+  };
+  try {
+    const result = Promise.resolve(dialog.uxpShowModal({
+      title: "OK-Record",
+      resize: "none",
+      size: { width: 360, height: 140 },
+    })).finally(() => {
+      closed = true;
+      cleanup();
+    });
+    return {
+      result,
+      close: () => finish("dispose"),
+    };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
 function showUpdateDialog(refs, options = {}) {
   if (!refs.updateDialogNode) {
     return;
@@ -602,7 +735,9 @@ function hideUpdateDialog(refs) {
 }
 
 module.exports = {
+  createExportSuccessDialog,
   renderPanel,
+  renderExportProgress,
   renderExportStatusLabel,
   renderPaintingTimerStatusLabel,
   renderRecordingStatusLabel,

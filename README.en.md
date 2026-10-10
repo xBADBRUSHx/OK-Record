@@ -10,7 +10,7 @@ It does not continuously record your screen. Instead, it saves snapshots of the 
 
 Download the `.ccx` installer from GitHub Releases:
 
-[Win OK-Record v1.0.5](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.5)
+[Win OK-Record v1.0.9](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.9)
 
 User guide with screenshots: [OK-Record User Guide](https://xbadbrushx.github.io/OK-Record/)
 
@@ -89,8 +89,7 @@ Windows package:
 ```powershell
 .\packaging\build-release.ps1 `
   -HybridSdkPath $env:UXP_HYBRID_SDK `
-  -ReleasePackageName "OK-Record" `
-  -SealedDate "2026-06-02"
+  -ReleasePackageName "OK-Record"
 ```
 
 Windows package with bundled FFmpeg:
@@ -99,11 +98,18 @@ Windows package with bundled FFmpeg:
 .\packaging\build-release.ps1 `
   -HybridSdkPath $env:UXP_HYBRID_SDK `
   -ReleasePackageName "OK-Record_with-ffmpeg" `
-  -SealedDate "2026-06-02" `
   -BundledFfmpegPath "C:\path\to\ffmpeg.exe"
 ```
 
-For macOS build notes, see [docs/mac-build.md](docs/mac-build.md).
+To verify and package from source on a Mac, install Xcode Command Line Tools, Node.js, and PowerShell 7, download the Adobe UXP Hybrid SDK separately, and put FFmpeg on `PATH`:
+
+```bash
+export UXP_HYBRID_SDK="/path/to/uxp-hybrid-plugin-sdk-main"
+bash tools/verify-local-mac.sh --hybrid-sdk "$UXP_HYBRID_SDK"
+bash packaging/build-release-mac.sh --hybrid-sdk "$UXP_HYBRID_SDK" --release-package-name "OK-Record_mac_test"
+```
+
+After building on a Mac, test recording, manual capture, and MP4 export in Photoshop.
 
 ## Development Docs
 

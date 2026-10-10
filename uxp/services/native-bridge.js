@@ -2,9 +2,11 @@ const ADDON_NAME = "ok-record-addon.uxpaddon";
 
 const SCHEMAS = {
   exportResult: "ok-record.export-result.v1",
+  exportTaskProgress: "ok-record.export-task-progress.v1",
   clearRecordingResult: "ok-record.clear-recording-result.v1",
   scanResult: "ok-record.scan-result.v1",
   sequenceScanResult: "ok-record.sequence-scan-result.v1",
+  projectInspection: "ok-record.project-inspection.v1",
 };
 
 const REQUIRED_METHODS = [
@@ -12,10 +14,13 @@ const REQUIRED_METHODS = [
   "write_frame",
   "write_step_frame",
   "scan_recordings",
+  "inspect_recording_project",
   "scan_sequence",
   "clear_recording",
   "export_session",
   "export_sequence",
+  "get_export_progress",
+  "cancel_export",
 ];
 
 let addonPromise = null;
@@ -81,6 +86,10 @@ async function scanRecordings(request) {
   return requireSchema(await callAddonMethod("scan_recordings", [request]), SCHEMAS.scanResult, "Native scan_recordings");
 }
 
+async function inspectRecordingProject(request) {
+  return requireSchema(await callAddonMethod("inspect_recording_project", [request]), SCHEMAS.projectInspection, "Native inspect_recording_project");
+}
+
 async function scanSequence(request) {
   return requireSchema(await callAddonMethod("scan_sequence", [request]), SCHEMAS.sequenceScanResult, "Native scan_sequence");
 }
@@ -91,6 +100,14 @@ async function exportSession(request) {
 
 async function exportSequence(request) {
   return requireSchema(await callAddonMethod("export_sequence", [request]), SCHEMAS.exportResult, "Native export_sequence");
+}
+
+async function getExportProgress() {
+  return requireSchema(await callAddonMethod("get_export_progress", []), SCHEMAS.exportTaskProgress, "Native get_export_progress");
+}
+
+async function cancelExport() {
+  return callAddonMethod("cancel_export", []);
 }
 
 async function clearRecording(request) {
@@ -106,8 +123,11 @@ module.exports = {
   writeFrame,
   writeStepFrame,
   scanRecordings,
+  inspectRecordingProject,
   scanSequence,
   clearRecording,
   exportSession,
   exportSequence,
+  getExportProgress,
+  cancelExport,
 };

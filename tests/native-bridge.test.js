@@ -14,10 +14,13 @@ const results = {
   writeFrame: { frameName: "frame_000001.jpg" },
   writeStepFrame: { frameName: "step_001.png" },
   scanRecordings: { schema: contract.scan.schema, sessions: [] },
+  projectInspection: { schema: "ok-record.project-inspection.v1", kind: "managed", outputDir: "E:\\Project", reason: "" },
   scanSequence: { schema: contract.scan.sequenceSchema, frames: [] },
   clearRecording: { schema: contract.export.clearRecordingSchema, frameCount: 0 },
   exportSession: { schema: contract.export.schema, outputPath: "session.mp4" },
   exportSequence: { schema: contract.export.schema, outputPath: "sequence.mp4" },
+  exportProgress: { schema: "ok-record.export-task-progress.v1", phase: "encoding", elapsedSeconds: 2, progressPercent: 45 },
+  cancelExport: true,
 };
 
 const addonMock = {
@@ -37,6 +40,10 @@ const addonMock = {
     calls.push({ name: "scan_recordings", args: [request] });
     return results.scanRecordings;
   },
+  inspect_recording_project(request) {
+    calls.push({ name: "inspect_recording_project", args: [request] });
+    return results.projectInspection;
+  },
   scan_sequence(request) {
     calls.push({ name: "scan_sequence", args: [request] });
     return results.scanSequence;
@@ -52,6 +59,14 @@ const addonMock = {
   export_sequence(request) {
     calls.push({ name: "export_sequence", args: [request] });
     return results.exportSequence;
+  },
+  get_export_progress() {
+    calls.push({ name: "get_export_progress", args: [] });
+    return results.exportProgress;
+  },
+  cancel_export() {
+    calls.push({ name: "cancel_export", args: [] });
+    return results.cancelExport;
   },
 };
 
@@ -75,16 +90,21 @@ try {
     "write_frame",
     "write_step_frame",
     "scan_recordings",
+    "inspect_recording_project",
     "scan_sequence",
     "clear_recording",
     "export_session",
     "export_sequence",
+    "get_export_progress",
+    "cancel_export",
   ]);
   assert.deepStrictEqual(bridge.SCHEMAS, {
     clearRecordingResult: contract.export.clearRecordingSchema,
     exportResult: contract.export.schema,
+    exportTaskProgress: "ok-record.export-task-progress.v1",
     scanResult: contract.scan.schema,
     sequenceScanResult: contract.scan.sequenceSchema,
+    projectInspection: "ok-record.project-inspection.v1",
   });
 
   assert.strictEqual(await bridge.loadAddon(), addonMock);
@@ -102,6 +122,10 @@ try {
   assert.strictEqual(await bridge.scanRecordings(scanRequest), results.scanRecordings);
   assertLastCall("scan_recordings", [scanRequest]);
 
+  const inspectionRequest = { selectedPath: "E:\\Project\\延时录制_Recordings\\frames" };
+  assert.strictEqual(await bridge.inspectRecordingProject(inspectionRequest), results.projectInspection);
+  assertLastCall("inspect_recording_project", [inspectionRequest]);
+
   const sequenceScanRequest = { framesDir: "E:\\Project\\frames" };
   assert.strictEqual(await bridge.scanSequence(sequenceScanRequest), results.scanSequence);
   assertLastCall("scan_sequence", [sequenceScanRequest]);
@@ -117,6 +141,10 @@ try {
   const sequenceExportRequest = { framesDir: "E:\\Project\\frames" };
   assert.strictEqual(await bridge.exportSequence(sequenceExportRequest), results.exportSequence);
   assertLastCall("export_sequence", [sequenceExportRequest]);
+  assert.strictEqual(await bridge.getExportProgress(), results.exportProgress);
+  assertLastCall("get_export_progress", []);
+  assert.strictEqual(await bridge.cancelExport(), results.cancelExport);
+  assertLastCall("cancel_export", []);
 
   results.scanRecordings = { schema: "wrong.schema" };
   await assert.rejects(
@@ -125,6 +153,14 @@ try {
     "scanRecordings must reject unexpected native schemas",
   );
   results.scanRecordings = { schema: contract.scan.schema, sessions: [] };
+
+  results.projectInspection = { schema: "wrong.schema" };
+  await assert.rejects(
+    async () => bridge.inspectRecordingProject(inspectionRequest),
+    (error) => error instanceof Error && error.message.includes("Native inspect_recording_project"),
+    "inspectRecordingProject must reject unexpected native schemas",
+  );
+  results.projectInspection = { schema: "ok-record.project-inspection.v1", kind: "managed", outputDir: "E:\\Project", reason: "" };
 
   results.scanSequence = { schema: "wrong.schema" };
   await assert.rejects(
@@ -155,6 +191,13 @@ try {
     async () => bridge.exportSequence(sequenceExportRequest),
     (error) => error instanceof Error && error.message.includes("Native export_sequence"),
     "exportSequence must reject unexpected native schemas",
+  );
+
+  results.exportProgress = { schema: "wrong.schema" };
+  await assert.rejects(
+    async () => bridge.getExportProgress(),
+    (error) => error instanceof Error && error.message.includes("Native get_export_progress"),
+    "getExportProgress must reject unexpected native schemas",
   );
 
   console.log("native-bridge tests passed");

@@ -49,12 +49,21 @@ struct ExportAspectGroup {
     uint32_t maxHeight = 0;
 };
 
+struct RecordingProjectInspection {
+    std::string kind;
+    fs::path outputDir;
+    std::string reason;
+};
+
 fs::path GetRecordingsRootPath(const std::string& outputDir);
+RecordingProjectInspection InspectRecordingProjectPath(const fs::path& selectedPath);
 bool IsSupportedAspectRatioMode(const std::string& mode);
 std::string FormatStepFrameName(uint32_t frameIndex);
 bool ParseStepFrame(const fs::path& framePath, SequenceFrameRecord& record);
 std::vector<SequenceFrameRecord> CollectStepFrames(const fs::path& framesDir);
-std::vector<SequenceFrameRecord> CollectExportableSequenceFrames(const fs::path& framesDir);
+std::vector<SequenceFrameRecord> CollectExportableSequenceFrames(
+    const fs::path& framesDir,
+    const std::atomic_bool* cancelled = nullptr);
 uint32_t FindNextStepFrameIndex(const fs::path& framesDir);
 FrameStorageSpec GetSequenceFrameStorageSpec(const SequenceFrameRecord& frame);
 fs::path GetSequenceExportRoot(const fs::path& framesDir);
@@ -64,7 +73,12 @@ void AddExportAspectGroupFrame(std::vector<ExportAspectGroup>& groups, uint32_t 
 ExportAspectGroup SelectMajorityAspectGroup(std::vector<ExportAspectGroup> groups);
 std::string BuildExportAspectGroupsJson(std::vector<ExportAspectGroup> groups);
 ImageDimensions ReadEncodedImageDimensions(const fs::path& imagePath);
-ExportFrameSet BuildTimelineExportFrameSet(const TimelineExportFrameSetRequest& request);
-ExportFrameSet BuildSequenceExportFrameSet(const SequenceExportFrameSetRequest& request);
+ExportFrameSet BuildTimelineExportFrameSet(
+    const TimelineExportFrameSetRequest& request,
+    const TailRecoveryResult* completedRecovery = nullptr,
+    const std::atomic_bool* cancelled = nullptr);
+ExportFrameSet BuildSequenceExportFrameSet(
+    const SequenceExportFrameSetRequest& request,
+    const std::atomic_bool* cancelled = nullptr);
 
 }  // namespace ok_record

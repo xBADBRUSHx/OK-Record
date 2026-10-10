@@ -74,6 +74,7 @@ for ARCH in $ARCHS; do
     "$REPO_ROOT/native/src/export_frame_set.cpp" \
     "$REPO_ROOT/native/src/export_progress.cpp" \
     "$REPO_ROOT/native/src/export_runner.cpp" \
+    "$REPO_ROOT/native/src/export_task.cpp" \
     "$REPO_ROOT/native/src/module.cpp" \
     "$REPO_ROOT/native/src/storage_recovery.cpp" \
     -framework CoreFoundation \
