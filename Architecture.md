@@ -1,6 +1,6 @@
 # Architecture
 
-Last Updated: 2026-10-09
+Last Updated: 2026-10-17
 
 `Architecture.md` is the level-1 architecture contract map and the single architecture authority for OK-Record. Scoped docs may own build, packaging, or platform procedures, but they must not duplicate architecture truth.
 
@@ -99,6 +99,22 @@ Implemented owner split:
 - `uxp/domain/recorder-state.js` owns recorder state transitions and active/busy predicates.
 - `uxp/services/native-bridge.js` owns the native addon call boundary.
 - `uxp/status-messages.js`, `uxp/panel-view.js`, `uxp/panel-dom.js`, and `uxp/panel-styles.js` own status copy, panel construction, DOM helpers, and panel styling.
+
+### Panel Controls
+
+The compact panel requests 320x520 logical CSS pixels for its initial docked/floating size, with a 280x200 minimum. Photoshop owns the actual panel/window size; folding content does not resize it. The primary timer/recording/sampling actions stay visible at 36px height, common text is 14px, group titles are 16px, and panel padding is 10px. Layout fills the available width and scrolls when height is insufficient. Numeric readouts reserve 88px, with 56px minutes and 72px seconds, so compact spacing does not truncate ordinary fractional values.
+
+Recording and export groups start collapsed. Their quiet native button headings own expansion through `aria-expanded`/`aria-controls`, without custom keyboard activation. Collapse hides the existing body without rebuilding controls or changing recording settings. `uxp/panel-view.js` retains expanded group IDs in memory across panel remounts; no new persisted setting is introduced. WHY: reducing blank space and hiding infrequent settings frees drawing space while keeping text and native interaction readable; scaling the entire panel would shrink click targets. The update badge occupies width only when visible, so a centering spacer cannot squeeze the timer in narrow panels.
+
+`uxp/panel-dom.js` owns one native button entry: `createButton` uses built-in UXP `sp-button variant="secondary"` for panel/dialog actions and `variant="warning"` for clearing sequence frames. This provides the accepted outlined appearance and red destructive action through the host. The host owns keyboard/focus/press/disabled behavior and click modifiers, including the painting timer's Alt-click end action; no synthetic activation or pointer-modifier reconstruction is retained. The shared click handler checks the native disabled property before invoking an action.
+
+Presets use native `select`/`option`. Numeric fields retain one permanent native `input type="text"` as their value/editing owner, with a passive right-aligned readout in a transparent outlined container. Native focus reveals the editor and hides the readout; the editor uses the panel background and native text alignment while editing. The readout never receives pointer/focus/edit events. `setNumericInputValue` synchronizes controller writes with the readout; native `input`/`change` synchronize user edits. There is no separate cached numeric value, transient editor, synthetic edit event or focus forwarding. Native `disabled` stays on the input; CSS displays a dim readout when disabled. No custom dropdown overlay or selector disposal is retained. Recording state, sampled count, timer total and export result remain visible; active step capture says `正在采样…`. The three primary actions use the native `icon` slot for status dots: red for active timing/recording or recording failure, green for timer readiness or saved manual samples, and yellow for paused/idle timing, paused/away recording or in-flight sampling. No state reserves an empty icon slot. Label updates reuse their node and preserve the icon; unchanged text and icon classes are not reassigned. Progress remains in its existing separate display. Per-frame hold recalculation commits on native `change`, because recalculating on every `input` rewrites an in-progress decimal such as `2.`.
+
+`uxp/panel-styles.js` owns layout, text hierarchy, status-dot colors, numeric readout surfaces and explicit Windows/macOS font families. Buttons and presets retain native surfaces and interaction feedback; do not repaint their backgrounds, borders, corners or hover/focus states. Numeric readouts are transparent, thinly outlined and right-aligned. Only CSS visibility of the permanent editor/readout follows native focus/disabled state; no plugin keyboard or pointer activation is added. Native editing keeps its own alignment and focus feedback: UXP documents that text-edit alignment cannot be overridden.
+
+WHY: Outlined buttons, a red clear action and native presets remain accepted. The creator clarified that numeric fields must recover their earlier transparent, outlined, right-aligned display. Since UXP text-edit alignment is not configurable, a passive readout provides that display while the same native input retains editing, selection and keyboard behavior. Recreating an editor per click or faking right alignment with text direction would add interaction problems without solving native editing alignment. One built-in button family and native icon slots preserve status feedback and timer modifiers without per-tick widget reconstruction. Persistent text inputs preserve fractional values such as `0.909` and `0.000001`; existing JS handlers own numeric validation instead of relying on UXP numeric widgets or browser-style HTML5 validation.
+
+References: [built-in UXP button variants and icon slots](https://developer.adobe.com/photoshop/uxp/2022/uxp-api/reference-spectrum/spectrum-uxp-widgets/user-interface/sp-button), [native numeric-field limitations](https://developer.adobe.com/photoshop/uxp/2022/uxp-api/reference-spectrum/spectrum-uxp-widgets/user-interface/sp-textfield), [text-edit alignment restriction](https://developer.adobe.com/uxp/uxp-api/reference-css/styles/text-align). Verify in Photoshop using `packaging/RUNTIME_SMOKE_CHECKLIST.md`; browser previews and mock tests cannot prove native rendering, icon-slot updates or host performance.
 
 ### Capture Color Contract
 

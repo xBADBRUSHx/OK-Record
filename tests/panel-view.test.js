@@ -5,12 +5,41 @@ const repoRoot = path.resolve(__dirname, "..");
 const panelView = require(path.join(repoRoot, "uxp", "panel-view.js"));
 const { MockDocument, MockEvent, hasClass, textOf } = require("./helpers/mock-dom");
 
-function makeHandlers() {
-  return new Proxy({}, {
-    get() {
-      return () => {};
+function makeHandlers(overrides = {}) {
+  return new Proxy(overrides, {
+    get(target, name) {
+      return target[name] || (() => {});
     },
   });
+}
+
+function assertNativeButtonText(button, expected, tagName = "SP-BUTTON") {
+  assert.strictEqual(button.tagName, tagName);
+  assert.strictEqual(button.textContent, expected);
+}
+
+function assertStatusIndicator(button, indicator) {
+  const icon = button.querySelector(".ok-record-status-icon");
+  if (indicator === "none") {
+    assert.strictEqual(icon, null, "inactive controls must not reserve an empty icon slot");
+    return;
+  }
+  assert(icon, `missing status icon: ${indicator}`);
+  assert.strictEqual(icon.getAttribute("slot"), "icon", "status graphics must use the native icon slot");
+  assert.strictEqual(icon.getAttribute("aria-hidden"), "true");
+  assert(hasClass(icon, `ok-record-status-icon-${indicator}`));
+  assert.strictEqual(icon.eventListeners.size, 0, "status graphics must not add another activation handler");
+}
+
+function assertSettingsGroupState(group, expanded) {
+  const body = group.querySelector(".ok-record-group-body");
+  const toggle = group.querySelector(".ok-record-group-toggle");
+  assert.strictEqual(toggle.tagName, "SP-BUTTON");
+  assert.notStrictEqual(toggle.getAttribute("quiet"), null, "settings headings must use the native quiet button");
+  assert.strictEqual(toggle.getAttribute("aria-controls"), body.id);
+  assert.strictEqual(toggle.getAttribute("aria-expanded"), String(expanded));
+  assert.strictEqual(body.style.display, expanded ? "flex" : "none");
+  return { body, toggle };
 }
 
 function makeRenderOptions(document) {
@@ -56,18 +85,17 @@ function makeRenderOptions(document) {
     },
     buttonStates: {
       recording: {
-        indicatorClassName: "ok-record-record-indicator-active",
+        indicator: "active",
         labelText: "录制中 3 张",
       },
       stepCapture: {
         frameCount: 2,
       },
       paintingTimer: {
-        indicatorClassName: "ok-record-timer-indicator-active",
+        indicator: "waiting",
         labelText: "绘画计时 00:00:05",
       },
       export: {
-        indicatorClassName: "",
         labelText: "导出视频",
       },
     },
@@ -109,30 +137,30 @@ function assertPanelShell(panel) {
 function assertPaintingTimerControls(refs) {
   assert.strictEqual(refs.paintingTimerDisplayButtonNode.getAttribute("aria-live"), "polite", "painting timer button must announce label updates");
   assert.strictEqual(refs.paintingTimerDisplayButtonNode.getAttribute("aria-label"), "开始、暂停或继续绘画计时；Alt+点击结束并显示绘画总时长");
-  assert.strictEqual(refs.paintingTimerDisplayButtonNode.style.fontSize, "16px", "painting timer button must set UXP-safe text metrics directly");
-  assert.strictEqual(refs.paintingTimerDisplayButtonNode.style.lineHeight, "22px", "painting timer button must set UXP-safe line height directly");
+  assert.strictEqual(refs.paintingTimerDisplayButtonNode.style.fontSize, "14px", "painting timer button must set compact UXP-safe text metrics directly");
+  assert.strictEqual(refs.paintingTimerDisplayButtonNode.style.lineHeight, "20px", "painting timer button must set UXP-safe line height directly");
   assert.strictEqual(refs.paintingTimerDisplayButtonNode.style.fontWeight, "700", "painting timer button must keep bold status text");
-  assert(hasClass(refs.paintingTimerDisplayButtonNode.querySelector(".ok-record-timer-indicator-slot"), "ok-record-timer-indicator-slot"), "painting timer label must reserve an indicator slot");
-  assert.strictEqual(textOf(refs.paintingTimerDisplayButtonNode), "绘画计时 00:00:05", "painting timer label text must render after the indicator");
+  assertNativeButtonText(refs.paintingTimerDisplayButtonNode, "绘画计时 00:00:05", "SP-BUTTON");
+  assert.strictEqual(refs.paintingTimerDisplayButtonNode.getAttribute("variant"), "secondary",
+    "the painting timer must retain the native Spectrum variant for Alt-click");
 }
 
 function assertPrimaryActionsGroup(group, refs) {
   const body = group.querySelector(".ok-record-group-body");
   assert(body, "primary actions group must have a body");
   assert(hasClass(body.children[0], "ok-record-timer-control-row"), "painting timer button must be the first visible action");
-  assert(hasClass(body.children[0].children[0], "ok-record-update-badge-balance-slot"), "timer row must keep a left balance slot");
-  assert.strictEqual(body.children[0].children[1], refs.paintingTimerDisplayButtonNode, "painting timer button must stay the centered top-row control");
-  assert.strictEqual(body.children[0].children[2], refs.updateBadgeSlotNode, "available-update badge must sit inside the timer row right slot");
-  assert(hasClass(body.children[1], "ok-record-recording-button-row-gap"), "painting timer and recording actions must use a 12px spacer node");
+  assert.deepStrictEqual(body.children[0].children, [refs.paintingTimerDisplayButtonNode, refs.updateBadgeSlotNode],
+    "the timer row must contain only the timer and its update badge, without a width-consuming balance slot");
+  assert(hasClass(body.children[1], "ok-record-recording-button-row-gap"), "painting timer and recording actions must use a compact spacer node");
   assert(hasClass(body.children[2], "ok-record-recording-row"), "recording button must sit directly under painting timer");
-  assert(hasClass(body.children[3], "ok-record-recording-button-row-gap"), "recording and manual sampling actions must use a 12px spacer node");
+  assert(hasClass(body.children[3], "ok-record-recording-button-row-gap"), "recording and manual sampling actions must use a compact spacer node");
   assert(hasClass(body.children[4], "ok-record-step-row"), "manual sampling button must sit under recording");
   assertPaintingTimerControls(refs);
   assert.strictEqual(textOf(refs.startRecordingButtonNode), "录制中 3 张", "recording button must render status text through panel-view");
   assert.strictEqual(refs.startRecordingButtonNode.getAttribute("aria-label"), "开始、暂停或继续录制", "recording button must expose only recording control");
-  assert(hasClass(refs.startRecordingButtonNode.querySelector(".ok-record-record-indicator-slot"), "ok-record-record-indicator-slot"), "recording status must reserve an indicator slot while active");
+  assertNativeButtonText(refs.startRecordingButtonNode, "录制中 3 张");
   assert.strictEqual(textOf(refs.captureNowButtonNode), "手动采样 2 张", "manual sampling button must show the sampled count");
-  assert(!hasClass(refs.captureNowButtonNode.querySelector(".ok-record-step-indicator"), "ok-record-step-indicator-hidden"), "manual sampling indicator must be visible after sampling");
+  assertNativeButtonText(refs.captureNowButtonNode, "手动采样 2 张");
 }
 
 function assertRecordingGroup(group, refs) {
@@ -144,9 +172,9 @@ function assertRecordingGroup(group, refs) {
   assert(hasClass(body.children[5], "ok-record-recording-input-row-gap"), "painting timer idle field must sit under max wait with a real spacer node");
   assert(hasClass(body.children[7], "ok-record-recording-button-row-gap"), "directory buttons must start under the painting timer idle field");
   assert(hasClass(body.children[8], "ok-record-directory-row"), "recording save directory buttons must be a compact directory row");
-  assert(hasClass(body.children[9], "ok-record-recording-button-row-gap"), "save and open directory rows must use a 12px spacer node");
+  assert(hasClass(body.children[9], "ok-record-recording-button-row-gap"), "save and open directory rows must use a compact spacer node");
   assert(hasClass(body.children[10], "ok-record-directory-row"), "recording open directory buttons must be a compact directory row");
-  assert(hasClass(body.children[11], "ok-record-recording-button-row-gap"), "open and clear directory rows must use a 12px spacer node");
+  assert(hasClass(body.children[11], "ok-record-recording-button-row-gap"), "open and clear directory rows must use a compact spacer node");
   assert(hasClass(body.children[12], "ok-record-clear-recording-row"), "clear sequence-frame button must sit under the directory controls");
 
   assert.deepStrictEqual(
@@ -159,13 +187,13 @@ function assertRecordingGroup(group, refs) {
   assert.strictEqual(refs.chooseStepOutputDirButtonNode, undefined, "step image directory must not have an independent picker");
   assert.strictEqual(textOf(refs.openStepOutputDirButtonNode), "打开步骤图目录");
   assert.strictEqual(textOf(refs.clearRecordingTimelineButtonNode), "清空序列帧");
-  assert(hasClass(refs.clearRecordingTimelineButtonNode, "ok-record-danger-button"), "clear sequence-frame button must use the red danger style");
+  assert(hasClass(refs.clearRecordingTimelineButtonNode, "ok-record-danger-button"), "clear sequence frames must retain its danger action class");
   assert.strictEqual(refs.intervalSecondsInputNode.value, "2");
   assert.strictEqual(refs.intervalMinutesInputNode, undefined, "recording interval must not keep a retired minute input ref");
   assert.strictEqual(refs.captureOnlyChangedInputNode, undefined, "recording settings must not keep a retired change-only checkbox ref");
   assert.strictEqual(refs.idleCaptureDelaySecondsInputNode.value, "0");
   assert.strictEqual(refs.idleCaptureMaxWaitSecondsInputNode.value, "5");
-  assert.strictEqual(refs.paintingTimerSecondsInputNode.value, "10", "painting timer idle threshold ref must point to the numeric editor");
+  assert.strictEqual(refs.paintingTimerSecondsInputNode.value, "10", "painting timer idle threshold ref must point to the native input");
   assert.strictEqual(refs.paintingTimerMinutesInputNode, undefined, "painting timer idle threshold must not keep a retired minute input ref");
 }
 
@@ -173,13 +201,13 @@ function assertExportGroup(group, refs) {
   const body = group.querySelector(".ok-record-group-body");
   assert(body, "export group must have a body");
   assert(hasClass(body.children[0], "ok-record-field"), "per-frame hold field must be first in export settings");
-  assert(hasClass(body.children[1], "ok-record-export-input-row-gap"), "hold duration and video duration must be separated by one 8px spacer node");
+  assert(hasClass(body.children[1], "ok-record-export-input-row-gap"), "hold duration and video duration must be separated by one compact spacer node");
   assert(hasClass(body.children[2], "ok-record-field"), "video duration field must stay above quality presets");
   assert(hasClass(body.children[3], "ok-record-field"), "quality presets must sit above export action buttons");
   assert(hasClass(body.children[4], "ok-record-export-action-row-gap"), "quality presets and export directory row must use an explicit zero-height spacer node");
   assert(hasClass(body.children[5], "ok-record-directory-row"), "export directory actions must be paired as one compact row");
   assert(hasClass(body.children[6], "ok-record-directory-row"), "return to the current timeline must be an explicit export source action");
-  assert(hasClass(body.children[7], "ok-record-export-button-row-gap"), "export video button must sit 12px under the source actions");
+  assert(hasClass(body.children[7], "ok-record-export-button-row-gap"), "export video button must sit under the source actions with a compact spacer");
   assert(hasClass(body.children[8], "ok-record-button-row"), "export video button must occupy the final full row");
   assert.strictEqual(body.children[9], refs.exportProgressNodes.root, "export progress must sit immediately below the export button");
   assert.strictEqual(refs.exportProgressNodes.root.style.display, "none", "idle export progress must be hidden");
@@ -210,9 +238,13 @@ function assertExportGroup(group, refs) {
   assert.strictEqual(refs.exportOutputFpsInputNode, undefined, "export settings must not expose output FPS as an editable ref");
   assert.strictEqual(refs.exportMaxWidthInputNode, undefined, "export settings must not expose a manual max-width ref");
   assert.strictEqual(refs.frameQualityPresetSelectNode.value, "default");
+  assert.strictEqual(refs.frameQualityPresetSelectNode.tagName, "SELECT");
+  assert.deepStrictEqual(refs.frameQualityPresetSelectNode.children.map((option) => option.value), ["low", "default", "high"]);
   assert.strictEqual(refs.frameQualityPresetSelectNode.title, "质量");
   assert.strictEqual(refs.frameQualityPresetSelectNode.getAttribute("aria-label"), "质量");
   assert.strictEqual(refs.captureResolutionPresetSelectNode.value, "1080p");
+  assert.strictEqual(refs.captureResolutionPresetSelectNode.tagName, "SELECT");
+  assert.deepStrictEqual(refs.captureResolutionPresetSelectNode.children.map((option) => option.value), ["1080p", "original"]);
   assert.strictEqual(refs.captureResolutionPresetSelectNode.title, "分辨率预设");
   assert.strictEqual(refs.captureResolutionPresetSelectNode.getAttribute("aria-label"), "分辨率预设");
 }
@@ -293,86 +325,184 @@ function testRenderPanel() {
   assertPrimaryActionsGroup(panel.children[0], refs);
   assertRecordingGroup(panel.children[2], refs);
   assertExportGroup(panel.children[4], refs);
+  assertSettingsGroupState(panel.children[2], false);
+  assertSettingsGroupState(panel.children[4], false);
+  assert.strictEqual(panel.children[0].querySelector(".ok-record-group-toggle"), null,
+    "the timer, recording and manual capture actions must remain outside foldable settings");
   assertNoticeOnly(refs);
+  const buttons = document.querySelectorAll("sp-button");
+  assert(buttons.length > 0);
+  assert.strictEqual(buttons.length, document.querySelectorAll(".ok-record-control-button").length,
+    "all actions must share built-in UXP button rendering");
+  assert.strictEqual(document.querySelectorAll("button").length, 0);
+  for (const button of buttons) {
+    assert.strictEqual(button.getAttribute("variant"), button === refs.clearRecordingTimelineButtonNode ? "warning" : "secondary");
+  }
+  assertStatusIndicator(refs.paintingTimerDisplayButtonNode, "waiting");
+  assertStatusIndicator(refs.startRecordingButtonNode, "active");
+  assertStatusIndicator(refs.captureNowButtonNode, "success");
+  assert.strictEqual(document.querySelectorAll("select").length, 2, "both presets must use native selectors");
+  const inputs = document.querySelectorAll(".ok-record-number-input");
+  assert.strictEqual(inputs.length, 7, "all numeric fields must render persistent native inputs");
+  for (const input of inputs) {
+    assert.strictEqual(input.tagName, "INPUT");
+    assert.strictEqual(input.type, "text", "native numeric fields must preserve fractional text");
+    assert.strictEqual(input.getAttribute("inputmode"), "decimal");
+  }
+}
+
+function testNativeControlsOnRemount() {
+  const document = new MockDocument();
+  global.document = document;
+  const changes = [];
+  const options = makeRenderOptions(document);
+  options.handlers = makeHandlers({
+    onFrameQualityPresetChange: (event) => changes.push(["quality", event.target.value]),
+    onCaptureResolutionPresetChange: (event) => changes.push(["resolution", event.target.value]),
+    onHoldSecondsChange: (event) => changes.push(["hold", event.target.value]),
+    onCaptureNow: () => changes.push(["capture"]),
+  });
+  const refs = panelView.renderPanel(options);
+  const recordingGroup = document.querySelector(".ok-record-recording-group");
+  const exportGroup = document.querySelector(".ok-record-export-group");
+  const recording = assertSettingsGroupState(recordingGroup, false);
+  const exporting = assertSettingsGroupState(exportGroup, false);
+  recording.toggle.dispatchEvent(new MockEvent("click"));
+  assertSettingsGroupState(recordingGroup, true);
+  assertSettingsGroupState(exportGroup, false);
+  exporting.toggle.dispatchEvent(new MockEvent("click"));
+  assertSettingsGroupState(exportGroup, true);
+  refs.frameQualityPresetSelectNode.value = "high";
+  refs.frameQualityPresetSelectNode.dispatchEvent(new MockEvent("change"));
+  refs.exportHoldSecondsInputNode.value = "0.909";
+  refs.exportHoldSecondsInputNode.dispatchEvent(new MockEvent("change"));
+  assert.deepStrictEqual(changes, [["quality", "high"], ["hold", "0.909"]]);
+
+  const inputs = document.querySelectorAll(".ok-record-number-input");
+  const selects = document.querySelectorAll("select");
+  for (const [group, surface] of [[recordingGroup, recording], [exportGroup, exporting]]) {
+    for (const key of ["Enter", " "]) {
+      surface.toggle.dispatchEvent(new MockEvent("keydown", { key }));
+    }
+    assertSettingsGroupState(group, true);
+    for (const expanded of [false, true]) {
+      surface.toggle.dispatchEvent(new MockEvent("click"));
+      assertSettingsGroupState(group, expanded);
+      assert.strictEqual(group.querySelector(".ok-record-group-body"), surface.body);
+      for (const [selector, previous] of [[".ok-record-number-input", inputs], ["select", selects]]) {
+        const current = document.querySelectorAll(selector);
+        assert.strictEqual(current.length, previous.length);
+        current.forEach((control, index) => assert.strictEqual(control, previous[index],
+          "folding must preserve each existing native field"));
+      }
+      assert.strictEqual(refs.frameQualityPresetSelectNode.value, "high");
+      assert.strictEqual(refs.exportHoldSecondsInputNode.value, "0.909");
+      assert.strictEqual(refs.exportHoldSecondsInputNode.parentNode.querySelector(".ok-record-number-display").textContent, "0.909");
+    }
+  }
+  assert.deepStrictEqual(changes, [["quality", "high"], ["hold", "0.909"]],
+    "folding and keydown must not write settings or repeat their change callbacks");
+
+  options.state.frameQualityPresetId = "high";
+  options.state.captureResolutionPresetId = "original";
+  options.state.exportHoldSeconds = "0.909";
+  let nextRefs = panelView.renderPanel(options);
+  assert.strictEqual(document.querySelectorAll(".ok-record-panel").length, 1, "remount must replace the previous view");
+  assert.notStrictEqual(nextRefs.frameQualityPresetSelectNode, refs.frameQualityPresetSelectNode);
+  assert.strictEqual(nextRefs.frameQualityPresetSelectNode.value, "high", "remount must render the owner's current quality preset");
+  assert.strictEqual(nextRefs.captureResolutionPresetSelectNode.value, "original");
+  assert.strictEqual(nextRefs.exportHoldSecondsInputNode.value, "0.909");
+  const rememberedRecording = assertSettingsGroupState(document.querySelector(".ok-record-recording-group"), true);
+  assertSettingsGroupState(document.querySelector(".ok-record-export-group"), true);
+  rememberedRecording.toggle.dispatchEvent(new MockEvent("click"));
+  nextRefs = panelView.renderPanel(options);
+  assertSettingsGroupState(document.querySelector(".ok-record-recording-group"), false);
+  const rememberedExport = assertSettingsGroupState(document.querySelector(".ok-record-export-group"), true);
+  nextRefs.captureResolutionPresetSelectNode.value = "1080p";
+  nextRefs.captureResolutionPresetSelectNode.dispatchEvent(new MockEvent("change"));
+  nextRefs.captureNowButtonNode.dispatchEvent(new MockEvent("click"));
+  assert.deepStrictEqual(changes, [["quality", "high"], ["hold", "0.909"], ["resolution", "1080p"], ["capture"]],
+    "the replacement controls must keep their native events wired to the owner's handlers");
+  assert.strictEqual(document.querySelector(".ok-record-preset-menu"), null, "native presets must not create body-mounted menus");
+  rememberedExport.toggle.dispatchEvent(new MockEvent("click"));
+  assertSettingsGroupState(document.querySelector(".ok-record-export-group"), false);
+}
+
+function testStatusButtonNativeEvents() {
+  const document = new MockDocument();
+  global.document = document;
+  const events = [];
+  const options = makeRenderOptions(document);
+  options.handlers = makeHandlers({
+    onPaintingTimerControl: (event) => events.push(event),
+    onToggleRecording: (event) => events.push(event),
+    onCaptureNow: (event) => events.push(event),
+  });
+  const refs = panelView.renderPanel(options);
+  for (const button of [refs.paintingTimerDisplayButtonNode, refs.startRecordingButtonNode, refs.captureNowButtonNode]) {
+    const icon = button.querySelector(".ok-record-status-icon");
+    const click = new MockEvent("click", { altKey: true });
+    click.target = icon;
+    const previousCount = events.length;
+    button.dispatchEvent(click);
+    assert.strictEqual(events.length, previousCount + 1, "a click delivered from the native icon area must activate once");
+    assert.strictEqual(events[previousCount], click, "icon decoration must preserve the native event and modifiers");
+    button.disabled = true;
+    button.dispatchEvent(click);
+    assert.strictEqual(events.length, previousCount + 1, "disabled native controls must reject clicks from the icon area");
+    button.disabled = false;
+    assert.strictEqual(button.eventListeners.get("click").length, 1);
+  }
 }
 
 function testLabelRenderers() {
   const document = new MockDocument();
   global.document = document;
 
-  const idleRecordingButton = document.createElement("div");
-  panelView.renderRecordingStatusLabel(idleRecordingButton, {
-    indicatorClassName: "",
-    labelText: "开始录制",
-  });
-  assert.strictEqual(textOf(idleRecordingButton), "开始录制", "idle recording label must not render a status indicator");
-  assert.strictEqual(idleRecordingButton.querySelector(".ok-record-record-indicator-slot"), null);
+  const recordingButton = document.createElement("sp-button");
+  for (const [indicator, labelText] of [["none", "开始录制"], ["active", "录制中 8 张"],
+    ["paused", "暂停录制 8 张"], ["paused", "等待原文档 8 张"], ["error", "录制失败"], ["none", "开始录制"]]) {
+    panelView.renderRecordingStatusLabel(recordingButton, { indicator, labelText });
+    assertNativeButtonText(recordingButton, labelText);
+    assertStatusIndicator(recordingButton, indicator);
+  }
 
-  const activeRecordingButton = document.createElement("div");
-  panelView.renderRecordingStatusLabel(activeRecordingButton, {
-    indicatorClassName: "ok-record-record-indicator-active",
-    labelText: "录制中 8 张",
-  });
-  assert(hasClass(activeRecordingButton.querySelector(".ok-record-record-indicator-slot"), "ok-record-record-indicator-slot"));
-  assert.strictEqual(textOf(activeRecordingButton), "录制中 8 张");
+  const timerButton = document.createElement("sp-button");
+  for (const [indicator, labelText] of [["none", "绘画计时 00:00:00"], ["waiting", "00:01:02"],
+    ["active", "00:01:03"], ["idle", "空闲状态 00:01:03"], ["idle", "已暂停 00:01:03"], ["none", "绘画总时长 00:01:03"]]) {
+    panelView.renderPaintingTimerStatusLabel(timerButton, { indicator, labelText });
+    assertNativeButtonText(timerButton, labelText);
+    assertStatusIndicator(timerButton, indicator);
+  }
+  panelView.renderPaintingTimerStatusLabel(timerButton, { indicator: "active", labelText: "00:01:04" });
+  const label = timerButton.querySelector(".ok-record-status-text");
+  const icon = timerButton.querySelector(".ok-record-status-icon");
+  for (const labelText of ["00:01:05", "00:01:05", "00:01:06"]) {
+    panelView.renderPaintingTimerStatusLabel(timerButton, { indicator: "active", labelText });
+    assertNativeButtonText(timerButton, labelText);
+    assert.strictEqual(timerButton.querySelector(".ok-record-status-text"), label, "clock ticks must reuse the label node");
+    assert.strictEqual(timerButton.querySelector(".ok-record-status-icon"), icon, "clock ticks must preserve the native icon slot");
+  }
 
-  const timerButton = document.createElement("div");
-  panelView.renderPaintingTimerStatusLabel(timerButton, {
-    indicatorClassName: "ok-record-timer-indicator-waiting",
-    labelText: "绘画计时 00:01:02",
-  });
-  assert(hasClass(timerButton.querySelector(".ok-record-timer-indicator-slot"), "ok-record-timer-indicator-slot"));
-  assert.strictEqual(textOf(timerButton), "绘画计时 00:01:02");
+  const stepButton = document.createElement("sp-button");
+  for (const [state, expected, indicator] of [
+    [{ frameCount: 0, active: false }, "手动采样", "none"],
+    [{ frameCount: 0, active: true }, "正在采样…", "sampling"],
+    [{ frameCount: 5, active: true }, "正在采样…", "sampling"],
+    [{ frameCount: 5, active: false }, "手动采样 5 张", "success"],
+    [{ frameCount: 0, active: false }, "手动采样", "none"],
+  ]) {
+    panelView.renderStepCaptureButtonLabel(stepButton, state);
+    assertNativeButtonText(stepButton, expected);
+    assertStatusIndicator(stepButton, indicator);
+    assert.strictEqual(stepButton.getAttribute("aria-busy"), String(state.active));
+  }
 
-  const emptyStepButton = document.createElement("div");
-  panelView.renderStepCaptureButtonLabel(emptyStepButton, { frameCount: 0 });
-  assert.strictEqual(textOf(emptyStepButton), "手动采样");
-  assert(hasClass(emptyStepButton.querySelector(".ok-record-step-indicator"), "ok-record-step-indicator-hidden"));
-
-  const samplingStepButton = document.createElement("div");
-  panelView.renderStepCaptureButtonLabel(samplingStepButton, {
-    frameCount: 0,
-    indicatorClassName: "ok-record-step-indicator-sampling",
-  });
-  assert(hasClass(samplingStepButton.querySelector(".ok-record-step-indicator"), "ok-record-step-indicator-sampling"));
-  assert.strictEqual(textOf(samplingStepButton), "手动采样");
-
-  const countedStepButton = document.createElement("div");
-  panelView.renderStepCaptureButtonLabel(countedStepButton, { frameCount: 5 });
-  assert.strictEqual(textOf(countedStepButton), "手动采样 5 张");
-  assert(!hasClass(countedStepButton.querySelector(".ok-record-step-indicator"), "ok-record-step-indicator-hidden"));
-  assert(hasClass(countedStepButton.querySelector(".ok-record-step-indicator"), "ok-record-step-indicator-success"));
-
-  const idleExportButton = document.createElement("button");
-  panelView.renderExportStatusLabel(idleExportButton, { labelText: "导出视频" });
-  assert.strictEqual(idleExportButton.querySelector(".ok-record-export-indicator-slot"), null);
-  assert.strictEqual(idleExportButton.querySelector(".ok-record-export-indicator"), null);
-  assert.strictEqual(textOf(idleExportButton), "导出视频");
-
-  const exportingButton = document.createElement("button");
-  panelView.renderExportStatusLabel(exportingButton, {
-    indicatorClassName: "ok-record-export-indicator-exporting",
-    labelText: "导出视频（正在导出）",
-  });
-  assert(hasClass(exportingButton.querySelector(".ok-record-export-indicator-slot"), "ok-record-export-indicator-slot"));
-  assert(hasClass(exportingButton.querySelector(".ok-record-export-indicator"), "ok-record-export-indicator-exporting"));
-  assert.strictEqual(textOf(exportingButton), "导出视频（正在导出）");
-
-  const successButton = document.createElement("button");
-  panelView.renderExportStatusLabel(successButton, {
-    indicatorClassName: "ok-record-export-indicator-success",
-    labelText: "导出视频（成功）",
-  });
-  assert(hasClass(successButton.querySelector(".ok-record-export-indicator"), "ok-record-export-indicator-success"));
-  assert.strictEqual(textOf(successButton), "导出视频（成功）");
-
-  const failureButton = document.createElement("button");
-  panelView.renderExportStatusLabel(failureButton, {
-    indicatorClassName: "ok-record-export-indicator-failure",
-    labelText: "导出视频（失败）",
-  });
-  assert(hasClass(failureButton.querySelector(".ok-record-export-indicator"), "ok-record-export-indicator-failure"));
-  assert.strictEqual(textOf(failureButton), "导出视频（失败）");
+  const exportButton = document.createElement("sp-button");
+  for (const labelText of ["导出视频", "导出视频（正在导出）", "导出视频（成功）", "导出视频（失败）"]) {
+    panelView.renderExportStatusLabel(exportButton, { labelText });
+    assertNativeButtonText(exportButton, labelText);
+  }
 }
 
 function testExportProgress() {
@@ -477,7 +607,11 @@ async function testExportSuccessDialog() {
     assert(dialog, "success dialog must attach to the document while open");
     assert.strictEqual(textOf(dialog.querySelector(".ok-record-export-success-title")), "视频已导出");
     assert.strictEqual(dialog.modalOptions.title, "OK-Record");
-    dialog.querySelector(`.${buttonClass}`).dispatchEvent(new MockEvent("click"));
+    const button = dialog.querySelector(`.${buttonClass}`);
+    assert.strictEqual(button.tagName, "SP-BUTTON", "completion actions must share the native widget family");
+    assert.strictEqual(button.getAttribute("variant"), "secondary");
+    assert.strictEqual(button.children.length, 0);
+    button.dispatchEvent(new MockEvent("click"));
     assert.strictEqual(document.querySelector("dialog"), dialog, "button close must keep UXP's dialog attached until modal settlement");
     dialog.settleModal();
     assert.strictEqual(await handle.result, expected);
@@ -513,6 +647,8 @@ async function testExportSuccessDialog() {
 
 async function main() {
   testRenderPanel();
+  testNativeControlsOnRemount();
+  testStatusButtonNativeEvents();
   testLabelRenderers();
   testExportProgress();
   await testExportSuccessDialog();

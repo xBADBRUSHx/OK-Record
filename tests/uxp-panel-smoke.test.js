@@ -8,6 +8,17 @@ const sourcePath = path.join(repoRoot, "uxp", "main.js");
 const source = fs.readFileSync(sourcePath, "utf8");
 const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, "shared", "recorder-contract.json"), "utf8"));
 
+function assertStatusIndicator(button, expected) {
+  const icon = button.querySelector(".ok-record-status-icon");
+  if (expected === "none") {
+    assert.strictEqual(icon, null);
+  } else {
+    assert(icon && icon.classList.contains(`ok-record-status-icon-${expected}`),
+      `expected visible ${expected} status for ${button.textContent}`);
+    assert.strictEqual(icon.getAttribute("slot"), "icon");
+  }
+}
+
 class ClassList {
   constructor(element) {
     this.element = element;
@@ -68,6 +79,18 @@ class MockElement {
 
   get firstChild() {
     return this.children.length > 0 ? this.children[0] : null;
+  }
+
+  get textContent() {
+    return this.children.length ? this.children.map((child) => child.textContent).join("") : this._textContent;
+  }
+
+  set textContent(value) {
+    for (const child of this.children) {
+      child.parentNode = null;
+    }
+    this.children = [];
+    this._textContent = String(value == null ? "" : value);
   }
 
   appendChild(child) {
@@ -816,11 +839,10 @@ async function run() {
   const recordingButton = document.querySelector(".ok-record-record-status-button");
   const manualStepButton = document.querySelector(".ok-record-step-status-button");
   const exportButton = document.querySelector(".ok-record-export-status-button");
-  const useCurrentTimelineButton = Array.from(document.querySelectorAll("button"))
-    .find((button) => button.querySelector(".ok-record-button-label") &&
-      button.querySelector(".ok-record-button-label").textContent === "使用当前录制时间线");
+  const useCurrentTimelineButton = Array.from(document.querySelectorAll("sp-button"))
+    .find((button) => button.textContent === "使用当前录制时间线");
   const directoryRows = document.querySelectorAll(".ok-record-directory-row");
-  const chooseProjectOutputDirButton = directoryRows[0] && directoryRows[0].querySelector("button");
+  const chooseProjectOutputDirButton = directoryRows[0] && directoryRows[0].querySelector("sp-button");
   const clearRecordingButton = document.querySelector(".ok-record-danger-button");
   assert(recordingButton, "recording status button must render");
   assert(manualStepButton, "manual step button must render");
@@ -829,14 +851,28 @@ async function run() {
   assert.strictEqual(useCurrentTimelineButton.parentNode.style.display, "none", "current timeline action stays hidden until another export source is selected");
   assert(chooseProjectOutputDirButton, "project save directory button must render");
   assert(clearRecordingButton, "visible clear sequence-frame button must render");
-  assert(exportButton.classList.contains("ok-record-control-button"), "export status button must use the same control surface as recording status buttons");
-  assert.strictEqual(exportButton.querySelector(".ok-record-export-indicator"), null, "export status button must not render an idle status dot in the live panel");
-  assert(document.querySelector(".ok-record-timer-status-button"), "painting timer status button must render");
+  for (const button of [recordingButton, manualStepButton, exportButton, chooseProjectOutputDirButton, clearRecordingButton]) {
+    assert.strictEqual(button.tagName, "SP-BUTTON", "all actions must use built-in UXP buttons");
+    assert.strictEqual(button.getAttribute("variant"), button === clearRecordingButton ? "warning" : "secondary");
+  }
+  const paintingTimerButton = document.querySelector(".ok-record-timer-status-button");
+  assert(paintingTimerButton, "painting timer status button must render");
+  assert.strictEqual(paintingTimerButton.tagName, "SP-BUTTON", "the painting timer must preserve native Alt-click modifiers");
+  assert.strictEqual(paintingTimerButton.getAttribute("variant"), "secondary");
+  assert.strictEqual(document.querySelectorAll("sp-button").length, document.querySelectorAll(".ok-record-control-button").length);
+  assert.strictEqual(document.querySelectorAll("button").length, 0, "button appearance must use one native widget family");
   const documentationButton = document.querySelector(".ok-record-documentation-button");
   assert.strictEqual(documentationButton, null, "visible local documentation button must not render");
   assert(document.querySelector(".ok-record-export-notice"), "export notice panel must render");
   assert(document.querySelectorAll(".ok-record-group").length >= 3, "panel must render the expected control groups");
-  assert(document.querySelectorAll("select").length >= 2, "quality and resolution selectors must render");
+  const presetSelects = document.querySelectorAll("select");
+  assert.strictEqual(presetSelects.length, 2, "quality and resolution must use native selectors");
+  assert.strictEqual(presetSelects[0].value, "default");
+  assert.strictEqual(presetSelects[1].value, "1080p");
+  for (const select of presetSelects) {
+    assert(select.children.every((option) => option.tagName === "OPTION" && option.value),
+      "native preset choices must have explicit option values");
+  }
   assert(addonCalls.scanRecordings >= 1, "panel show must scan recording sessions through native");
   assert(addonCalls.scanSequence >= 1, "panel show must scan the step-image sequence through native");
   assert.strictEqual(openPathCalls.length, 1, "only the panel flyout documentation action should open documentation");
@@ -849,8 +885,8 @@ async function run() {
   const updateBadgeSlot = document.querySelector(".ok-record-update-badge-slot");
   const updateBadgeButton = document.querySelector(".ok-record-update-badge");
   assert(updateBadgeSlot.classList.contains("ok-record-update-badge-slot-visible"), "newer update manifest must show the painting-timer-row update badge");
-  assert.strictEqual(document.querySelector(".ok-record-timer-control-row").children[2], updateBadgeSlot, "available-update badge must stay in the timer row right slot");
-  assert.strictEqual(updateBadgeButton.querySelector(".ok-record-button-label").textContent, "可更新", "update badge must use the requested visible label");
+  assert.strictEqual(document.querySelector(".ok-record-timer-control-row").children[1], updateBadgeSlot, "available-update badge must stay in the timer row right slot");
+  assert.strictEqual(updateBadgeButton.textContent, "可更新", "update badge must use the requested visible label");
   assert.strictEqual(updateBadgeButton.disabled, false, "visible update badge must be clickable");
 
   updateBadgeButton.dispatchEvent(new MockEvent("click"));
@@ -862,8 +898,8 @@ async function run() {
   assert.strictEqual(document.querySelector(".ok-record-update-dialog-summary").textContent, "测试更新提醒", "update dialog must show the update summary");
   const updateLinkButtons = document.querySelectorAll(".ok-record-update-link-button");
   assert.strictEqual(updateLinkButtons.length, 2, "update dialog must offer GitHub and netdisk download entries");
-  assert.strictEqual(updateLinkButtons[0].querySelector(".ok-record-button-label").textContent, "GitHub", "first update dialog link must be GitHub");
-  assert.strictEqual(updateLinkButtons[1].querySelector(".ok-record-button-label").textContent, "网盘", "second update dialog link must be netdisk");
+  assert.strictEqual(updateLinkButtons[0].textContent, "GitHub", "first update dialog link must be GitHub");
+  assert.strictEqual(updateLinkButtons[1].textContent, "网盘", "second update dialog link must be netdisk");
   assert.strictEqual(updateLinkButtons[1].disabled, false, "netdisk link button must be enabled when update.json provides netdiskUrl");
 
   updateLinkButtons[0].dispatchEvent(new MockEvent("click"));
@@ -881,23 +917,47 @@ async function run() {
 
   const numberInputs = document.querySelectorAll(".ok-record-number-input");
   assert(numberInputs.length >= 4, "panel must render recording scheduler numeric inputs");
+  for (const input of numberInputs) {
+    assert.strictEqual(input.tagName, "INPUT", "numeric fields must remain persistent native inputs");
+    assert.strictEqual(input.type, "text", "numeric entry must preserve fractional text for domain validation");
+    assert.strictEqual(input.getAttribute("inputmode"), "decimal");
+  }
   assert.strictEqual(numberInputs[0].value, "2", "default sampling interval must initialize to 2 seconds");
   assert.strictEqual(numberInputs[1].value, "0", "default delayed sampling must initialize to 0 seconds");
   assert.strictEqual(numberInputs[2].value, "5", "default idle max wait must initialize to 5 seconds");
   assert.strictEqual(numberInputs[3].value, "10", "default painting timer idle pause must initialize to 10 seconds");
   assert.strictEqual(numberInputs[4].value, "0.1", "default per-frame hold must initialize to 0.1 seconds");
+  const initialTimerState = sandbox.createInitialPaintingTimerState();
+  for (const [patch, indicator] of [
+    [{}, "none"],
+    [{ enabled: true }, "waiting"],
+    [{ enabled: true, active: true, accumulatedSeconds: 2, activeStartedAtMs: Date.now() }, "active"],
+    [{ enabled: true, accumulatedSeconds: 2, lastStopReason: require("../uxp/domain/painting-timer").IDLE_STOP_REASON }, "idle"],
+    [{ accumulatedSeconds: 2 }, "idle"],
+    [{ ended: true, accumulatedSeconds: 2 }, "none"],
+  ]) {
+    sandbox.setPaintingTimerState({ ...initialTimerState, ...patch });
+    sandbox.updateControlState();
+    assertStatusIndicator(paintingTimerButton, indicator);
+  }
+  assert.strictEqual(paintingTimerButton.textContent, "绘画总时长 00:00:02");
+  assert(paintingTimerButton.classList.contains("ok-record-timer-clock-ended"));
+  sandbox.setPaintingTimerState(initialTimerState);
+  sandbox.updateControlState();
   numberInputs[0].value = "0";
   numberInputs[0].dispatchEvent(new MockEvent("change"));
   assert.strictEqual(numberInputs[0].value, "1", "zero sampling interval must clamp back to the 1 second minimum");
+  assert.strictEqual(numberInputs[0].parentNode.querySelector(".ok-record-number-display").textContent, "1",
+    "numeric validation must refresh the right-aligned readout with the clamped value");
   numberInputs[1].value = "0.1";
 
   const savedDocumentPath = photoshopMock.app.activeDocument.path;
   photoshopMock.app.activeDocument.path = "";
-  recordingButton.dispatchEvent(new MockEvent("pointerdown"));
   recordingButton.dispatchEvent(new MockEvent("click"));
   await flushMicrotasks();
   assert.strictEqual(writeFrameCount, 0, "unsaved Photoshop documents must not start recording");
-  assert.strictEqual(recordingButton.querySelector(".ok-record-record-text").textContent, "录制失败", "unsaved recording failure must update the recording button label");
+  assert.strictEqual(recordingButton.textContent, "录制失败", "unsaved recording failure must update the recording button label");
+  assertStatusIndicator(recordingButton, "error");
   assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "开始录制失败", "unsaved recording must show a failure notice title");
   assert(
     document.querySelector(".ok-record-export-notice-body").textContent.includes("请先保存 Photoshop 文档为本地 PSD/PSB 文件"),
@@ -927,14 +987,14 @@ async function run() {
   await waitForCondition(() => folderSelections.length === 0, "manual OK-Record project folder picker must be consumed");
 
   photoshopMock.app.activeDocument.saved = false;
-  recordingButton.dispatchEvent(new MockEvent("pointerdown", { altKey: true, ctrlKey: true, shiftKey: true }));
-  recordingButton.dispatchEvent(new MockEvent("click"));
+  recordingButton.dispatchEvent(new MockEvent("click", { altKey: true, ctrlKey: true, shiftKey: true }));
   await waitForCondition(() => writeFrameCount === 1, "Ctrl+Shift+Alt recording click must behave as an ordinary recording click");
   await waitForCondition(
-    () => recordingButton.querySelector(".ok-record-record-text").textContent === "录制中 1 帧",
+    () => recordingButton.textContent === "录制中 1 帧",
     "initial recording must settle before pause checks",
   );
   assert.strictEqual(writeFrameOutputDirs[0], manualProjectOutputDir, "the current PSD must use the manually selected OK-Record project directory");
+  assertStatusIndicator(recordingButton, "active");
   const colorListener = actionListeners.find((entry) => Array.isArray(entry.events) && entry.events.includes("paint"));
   colorListener.listener("set", { _target: [{ _ref: "property", _property: "foregroundColor" }, { _ref: "application" }] });
   colorListener.listener("set", { _target: [{ _ref: "color", _property: "foregroundColor" }], source: "photoshopPicker" });
@@ -942,18 +1002,22 @@ async function run() {
   assert.strictEqual(writeFrameCount, 1, "changing foreground color must not capture an unchanged canvas");
   assert.strictEqual(addonCalls.clearRecording, 2, "Ctrl+Shift+Alt recording click must not clear sequence frames");
   assert.strictEqual(chooseProjectOutputDirButton.disabled, true, "project save directory button must stay disabled while recording");
+  assert(presetSelects.every((select) => select.disabled), "native presets must be disabled while the recording timeline is active");
   recordingButton.dispatchEvent(new MockEvent("click"));
   await waitForCondition(
-    () => recordingButton.querySelector(".ok-record-record-text").textContent === "暂停录制 1 帧",
+    () => recordingButton.textContent === "暂停录制 1 帧",
     "recording button must settle into paused state",
   );
   assert.strictEqual(chooseProjectOutputDirButton.disabled, false, "project save directory button must be available while recording is paused");
+  assertStatusIndicator(recordingButton, "paused");
+  assert(presetSelects.every((select) => select.disabled), "paused recording must keep capture presets locked to the current timeline");
   recordingButton.dispatchEvent(new MockEvent("click"));
   await waitForCondition(
-    () => recordingButton.querySelector(".ok-record-record-text").textContent === "录制中 1 帧",
+    () => recordingButton.textContent === "录制中 1 帧",
     "recording button must settle after resume",
   );
   assert.strictEqual(chooseProjectOutputDirButton.disabled, true, "project save directory button must disable again after resume");
+  assertStatusIndicator(recordingButton, "active");
   assert(idleListenerCalls.add >= 1, "recording with idle capture delay must register the idle listener");
   assert(idleListenerCalls.idleTimes.includes(0.1), "recording must configure the requested idle capture delay");
 
@@ -969,7 +1033,7 @@ async function run() {
     idleListenerRemovalsBeforeStepFailure,
     "manual step failure must preserve the recording idle listener",
   );
-  assert.strictEqual(recordingButton.querySelector(".ok-record-record-text").textContent, "录制中 1 帧", "manual step failure must preserve recording state and indicator");
+  assert.strictEqual(recordingButton.textContent, "录制中 1 帧", "manual step failure must preserve recording state and label");
   assert(alertMessages.some((message) => message.includes("手动采样失败") && message.includes("forced step write failure")), "manual step failure must show a blocking alert with the error details");
   assert.strictEqual(captureFailureRecords.length, 1, "manual capture failure must update the persistent diagnostic");
   assert.strictEqual(captureFailureRecords[0].operation, "手动采样");
@@ -986,14 +1050,18 @@ async function run() {
   const stepWritesBeforeOverlap = addonCalls.writeStep;
   const pendingStep = sandbox.captureNow();
   await waitForCondition(() => addonCalls.writeStep === stepWritesBeforeOverlap + 1, "a paused step must reach the native write");
-  assert.strictEqual(recordingButton.querySelector(".ok-record-record-text").textContent, "暂停录制 1 帧", "step saving must retain the paused recording indicator");
-  assert(manualStepButton.querySelector(".ok-record-step-indicator-sampling"), "step saving must show its own activity indicator");
+  assert.strictEqual(recordingButton.textContent, "暂停录制 1 帧", "step saving must retain the paused recording label");
+  assert.strictEqual(manualStepButton.textContent, "正在采样…", "step saving must show its own active label");
+  assertStatusIndicator(recordingButton, "paused");
+  assertStatusIndicator(manualStepButton, "sampling");
+  assert.strictEqual(manualStepButton.disabled, true, "in-flight sampling must remain natively disabled");
   await assert.rejects(sandbox.captureNow(), /忙碌/, "a second step must not clear the in-flight save");
-  assert(manualStepButton.querySelector(".ok-record-step-indicator-sampling"), "overlap rejection must leave the first save active");
+  assert.strictEqual(manualStepButton.textContent, "正在采样…", "overlap rejection must leave the first save active");
   stepWriteGate.resolve();
   await pendingStep;
   stepWriteGate = null;
-  assert.strictEqual(recordingButton.querySelector(".ok-record-record-text").textContent, "暂停录制 1 帧", "completed step must preserve paused state");
+  assert.strictEqual(recordingButton.textContent, "暂停录制 1 帧", "completed step must preserve paused state");
+  assertStatusIndicator(manualStepButton, "success");
   sandbox.setRecorderState({ state: "Idle" });
   sandbox.updateControlState();
 
@@ -1021,7 +1089,7 @@ async function run() {
   recordingButton.dispatchEvent(new MockEvent("click"));
   await waitForCondition(() => writeFrameCount === 2, "recording can restart from an existing saved PSD with unsaved canvas edits");
   await waitForCondition(
-    () => recordingButton.querySelector(".ok-record-record-text").textContent === "录制中 2 帧",
+    () => recordingButton.textContent === "录制中 2 帧",
     "recording restart must refresh the recording button before close-event checks",
   );
   const documentCloseListener = actionListeners.find((entry) => Array.isArray(entry.events) && entry.events.includes("close"));
@@ -1029,7 +1097,7 @@ async function run() {
   documentCloseListener.listener("close", {});
   await flushMicrotasks();
   assert.strictEqual(
-    recordingButton.querySelector(".ok-record-record-text").textContent,
+    recordingButton.textContent,
     "录制中 2 帧",
     "closing an unrelated Photoshop document must not stop the active recording document",
   );
@@ -1044,7 +1112,7 @@ async function run() {
   documentCloseListener.listener("close", {});
   await flushMicrotasks();
   assert.strictEqual(
-    recordingButton.querySelector(".ok-record-record-text").textContent,
+    recordingButton.textContent,
     "录制中 2 帧",
     "closing an unrelated Photoshop document while another document is active must not stop the locked recording document",
   );
@@ -1062,8 +1130,12 @@ async function run() {
   assert(scheduledCaptureAfterDocumentClose, "the scheduled capture must remain available for the close-during-preflight regression");
   scheduledCaptureAfterDocumentClose();
   await flushMicrotasks();
+  const closeAfterPreflightRecheckIndex = timers.map((timer) => timer.mockDelay).lastIndexOf(100);
+  assert(closeAfterPreflightRecheckIndex >= 0, "a close reported before the host retires the document must schedule a lifecycle recheck");
+  timers.splice(closeAfterPreflightRecheckIndex, 1)[0]();
+  await flushMicrotasks();
   await waitForCondition(
-    () => recordingButton.querySelector(".ok-record-button-label").textContent === "开始录制",
+    () => recordingButton.textContent === "开始录制",
     "a recording document closed after scheduled-capture preflight must end recording cleanly",
   );
   assert.deepStrictEqual(
@@ -1128,17 +1200,18 @@ async function run() {
   await flushMicrotasks();
   assert.strictEqual(writeFrameCount, 4, "switching Photoshop documents while recording must not write into the locked timeline");
   assert.strictEqual(alertMessages.length, alertCountBeforeDocumentSwitch, "switching to another open document must not show a capture failure alert");
-  assert.strictEqual(recordingButton.querySelector(".ok-record-record-text").textContent, "等待原文档 4 帧", "document switch must display the automatic waiting state");
+  assert.strictEqual(recordingButton.textContent, "等待原文档 4 帧", "document switch must display the automatic waiting state");
+  assertStatusIndicator(recordingButton, "paused");
   assert.strictEqual(manualStepButton.disabled, true, "manual capture must be unavailable while the locked document is away");
   recordingButton.dispatchEvent(new MockEvent("click"));
-  await waitForCondition(() => recordingButton.querySelector(".ok-record-record-text").textContent === "暂停录制 4 帧", "manual pause must override automatic document waiting");
+  await waitForCondition(() => recordingButton.textContent === "暂停录制 4 帧", "manual pause must override automatic document waiting");
   photoshopMock.app.activeDocument = resumedRecordingDocument;
   const pausedPoll = intervals.filter((interval) => interval.delay === 1000).pop();
   pausedPoll.callback();
   await flushMicrotasks();
-  assert.strictEqual(recordingButton.querySelector(".ok-record-record-text").textContent, "暂停录制 4 帧", "returning after manual pause must not auto-resume");
+  assert.strictEqual(recordingButton.textContent, "暂停录制 4 帧", "returning after manual pause must not auto-resume");
   recordingButton.dispatchEvent(new MockEvent("click"));
-  await waitForCondition(() => recordingButton.querySelector(".ok-record-record-text").textContent === "录制中 4 帧", "manual resume must restore recording");
+  await waitForCondition(() => recordingButton.textContent === "录制中 4 帧", "manual resume must restore recording");
   photoshopMock.app.activeDocument = {
     ...resumedRecordingDocument,
     path: path.join(repoRoot, "tests", "out", "other.psd"),
@@ -1148,12 +1221,12 @@ async function run() {
   assert(recorderPoll, "active recording must poll the locked document identity");
   recorderPoll.callback();
   await flushMicrotasks();
-  assert.strictEqual(recordingButton.querySelector(".ok-record-record-text").textContent, "等待原文档 4 帧", "switch detection must stop the sampling timer before it fires");
+  assert.strictEqual(recordingButton.textContent, "等待原文档 4 帧", "switch detection must stop the sampling timer before it fires");
   timers.length = 0;
   photoshopMock.app.activeDocument = resumedRecordingDocument;
   recorderPoll.callback();
   await flushMicrotasks();
-  assert.strictEqual(recordingButton.querySelector(".ok-record-record-text").textContent, "录制中 4 帧", "returning to the locked document must restart recording automatically");
+  assert.strictEqual(recordingButton.textContent, "录制中 4 帧", "returning to the locked document must restart recording automatically");
   await runNextTimer("document return must schedule the next timed capture");
   await waitForCondition(() => writeFrameCount === 5, "recording must capture the locked document after return");
   assert.strictEqual(pixelSourceDocumentIds[pixelSourceDocumentIds.length - 1], 3, "recording pixels must be read by the locked Photoshop document id");
@@ -1173,10 +1246,21 @@ async function run() {
   await runNextTimer("returning after editing another document must still check the original document's dirty state");
   assert.strictEqual(writeFrameCount, 5, "editing another document must not create a duplicate frame in the locked timeline");
   recordingButton.dispatchEvent(new MockEvent("click"));
-  await waitForCondition(() => recordingButton.querySelector(".ok-record-record-text").textContent === "暂停录制 5 帧", "recording must pause before export");
+  await waitForCondition(() => recordingButton.textContent === "暂停录制 5 帧", "recording must pause before export");
   timers.length = 0;
   await waitForCondition(() => exportButton.disabled === false, "export button must re-enable after recording pauses");
-  assert.strictEqual(exportButton.getAttribute("aria-disabled"), "false", "export button aria-disabled must clear before export");
+  const holdBeforeFractionalEdit = numberInputs[4].value;
+  numberInputs[4].value = "2.";
+  numberInputs[4].dispatchEvent(new MockEvent("input"));
+  assert.strictEqual(numberInputs[4].value, "2.", "typing a decimal point must not rewrite the in-progress per-frame hold");
+  numberInputs[4].value = "2.5";
+  numberInputs[4].dispatchEvent(new MockEvent("input"));
+  numberInputs[4].dispatchEvent(new MockEvent("change"));
+  assert.strictEqual(numberInputs[4].value, "2.5", "native change must validate and preserve the committed fractional hold");
+  assert.strictEqual(sandbox.readExportDurationSecondsFromPanel(), 12.5,
+    "committing a 2.5-second hold across five frames must update the export duration");
+  numberInputs[4].value = holdBeforeFractionalEdit;
+  numberInputs[4].dispatchEvent(new MockEvent("change"));
   assert((exportButton.eventListeners.get("click") || []).length > 0, "export button must retain its click listener");
   const alertCountBeforeExportSuccess = alertMessages.length;
   exportButton.dispatchEvent(new MockEvent("click"));
@@ -1201,12 +1285,12 @@ async function run() {
   recordingButton.dispatchEvent(new MockEvent("click"));
   await waitForCondition(() => writeFrameCount === 6, "recording can restart after export failure");
   await waitForCondition(
-    () => recordingButton.querySelector(".ok-record-record-text").textContent === "录制中 6 帧",
+    () => recordingButton.textContent === "录制中 6 帧",
     "recording after export failure must settle before paused directory selection",
   );
   recordingButton.dispatchEvent(new MockEvent("click"));
   await waitForCondition(
-    () => recordingButton.querySelector(".ok-record-record-text").textContent === "暂停录制 6 帧",
+    () => recordingButton.textContent === "暂停录制 6 帧",
     "recording must pause before choosing a new project directory",
   );
   assert.strictEqual(chooseProjectOutputDirButton.disabled, false, "paused recording must allow choosing a new OK-Record project directory");
@@ -1218,7 +1302,7 @@ async function run() {
   chooseProjectOutputDirButton.dispatchEvent(new MockEvent("click"));
   await waitForCondition(() => folderSelections.length === 0, "paused directory selection must consume the folder picker");
   assert.strictEqual(
-    recordingButton.querySelector(".ok-record-button-label").textContent,
+    recordingButton.textContent,
     "开始录制",
     "choosing a project directory while paused must end the paused recording state",
   );
@@ -1241,14 +1325,14 @@ async function run() {
   const inFlightCaptureTimer = timers.splice(inFlightCaptureTimerIndex, 1)[0];
   inFlightCaptureTimer();
   await waitForCondition(() => writeFrameCount === 8, "the in-flight locked frame must finish committing");
-  await waitForCondition(() => recordingButton.querySelector(".ok-record-record-text").textContent === "等待原文档 8 帧", "a switch during pixel read must suspend the next capture");
+  await waitForCondition(() => recordingButton.textContent === "等待原文档 8 帧", "a switch during pixel read must suspend the next capture");
   assert.strictEqual(pixelSourceDocumentIds[pixelSourceDocumentIds.length - 1], 3, "in-flight pixel reads must target the locked document id");
   assert.strictEqual(alertMessages.length, alertCountBeforeInFlightSwitch, "a switch during pixel read must not report a recording failure");
   photoshopMock.app.activeDocument = lockedDocumentBeforeInFlightSwitch;
   const inFlightRecorderPoll = intervals.filter((interval) => interval.active && interval.delay === 1000).pop();
   inFlightRecorderPoll.callback();
   await flushMicrotasks();
-  assert.strictEqual(recordingButton.querySelector(".ok-record-record-text").textContent, "录制中 8 帧", "the in-flight recording must resume after returning to its document");
+  assert.strictEqual(recordingButton.textContent, "录制中 8 帧", "the in-flight recording must resume after returning to its document");
   photoshopMock.app.activeDocument = {
     ...lockedDocumentBeforeInFlightSwitch,
     path: path.join(repoRoot, "tests", "out", "other.psd"),
@@ -1259,7 +1343,7 @@ async function run() {
   const alertCountBeforeAwayClose = alertMessages.length;
   openDocumentIds.delete(3);
   documentCloseListener.listener("close", {});
-  await waitForCondition(() => recordingButton.querySelector(".ok-record-button-label").textContent === "开始录制", "closing the locked document while another document is active must end recording");
+  await waitForCondition(() => recordingButton.textContent === "开始录制", "closing the locked document while another document is active must end recording");
   assert.strictEqual(alertMessages.length, alertCountBeforeAwayClose, "closing the locked document while away must not show a failure alert");
 
   const selectedProjectRoot = path.join(repoRoot, "tests", "out", "selected-recording");
@@ -1506,9 +1590,8 @@ async function run() {
   assert.strictEqual(addonCalls.scanSequence, stepScansBeforeRestore + 1, "overlapping panel show calls must share one step restore");
   assert.strictEqual(addonCalls.scanRecordings, recordingScansBeforeRestore + 1, "overlapping panel show calls must share one timeline restore");
   const restoredRecordingButton = document.querySelector(".ok-record-record-status-button");
-  const restoredRecordingLabel = restoredRecordingButton.querySelector(".ok-record-record-text") ||
-    restoredRecordingButton.querySelector(".ok-record-button-label");
-  assert.strictEqual(restoredRecordingLabel.textContent, "录制失败", "a later successful step restore must preserve the recording error state");
+  assert.strictEqual(restoredRecordingButton.textContent, "录制失败", "a later successful step restore must preserve the recording error state");
+  assertStatusIndicator(restoredRecordingButton, "error");
   assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "录制时间线恢复失败");
   assert(document.querySelector(".ok-record-export-notice-body").value.includes("middle frame damaged at frame_000002"), "damaged timeline details must remain copyable after startup restore");
   scanOverride = null;

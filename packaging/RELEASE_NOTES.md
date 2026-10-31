@@ -1,5 +1,25 @@
 # OK-Record Release Notes
 
+## OK-Record v1.0.17 - 2026-10-31
+
+### 中文
+
+Windows 测试版，支持 Photoshop 2023 24.4.0 或更高版本。
+
+- 面板默认大小调整为 320×520，缩小按钮、文字和间距，减少绘画空间占用。
+- OK-Record 设置和导出设置默认折叠，点击标题展开或收起；折叠保留已输入的参数，再次打开面板时保留本次使用中的展开状态。
+- 统一使用 Photoshop 原生按钮和下拉菜单，保留计时、录制和手动采样的状态提示；清空序列帧按钮保持红色警示。
+- 修复每帧停留的小数输入被提前改写的问题，保留输入精度。数值框未编辑时显示透明底、细描边和右对齐数字。
+
+### English
+
+Windows test release for Photoshop 2023 24.4.0 or newer.
+
+- Set the default panel size to 320×520 and reduce button, text, and spacing sizes to leave more room for painting.
+- Start OK-Record Settings and Export Settings collapsed. Click a heading to expand or collapse its settings. Folding preserves entered values, and reopening the panel retains the expansion state during the current session.
+- Use Photoshop's native buttons and dropdowns while keeping status indicators for the painting timer, recording, and manual capture. The Clear Sequence Frames button retains its red warning style.
+- Fix premature rewriting of decimal values in Hold per Frame, preserving input precision. Unfocused numeric fields keep a transparent background, a thin outline, and right-aligned values.
+
 ## OK-Record v1.0.9 - 2026-10-10
 
 ### 中文

@@ -1,7 +1,6 @@
 "use strict";
 
 const {
-  clearChildren,
   appendChildren,
   createSpacer,
   createPanelSectionGap,
@@ -14,15 +13,33 @@ const {
   appendFieldControls,
   createPanelGroup,
   createButton,
-  createControlButton,
   createButtonRow,
   setButtonLabel,
   setButtonTextMetrics,
   setControlDisabled,
 } = require("./panel-dom");
 
+// View-only state survives panel remounts without changing saved recording settings.
+const expandedSettingsGroups = new Set();
+
+function settingsGroupOptions(id) {
+  return {
+    id,
+    collapsible: true,
+    expanded: expandedSettingsGroups.has(id),
+    onExpandedChange(expanded) {
+      if (expanded) {
+        expandedSettingsGroups.add(id);
+      } else {
+        expandedSettingsGroups.delete(id);
+      }
+    },
+  };
+}
+
 function createQualityPresetField({ presets, state, handlers }) {
   const field = createFieldContainer();
+  field.classList.add("ok-record-quality-field");
   const fieldLabel = createFieldLabel("质量预设");
   const controls = document.createElement("div");
   controls.className = "ok-record-quality-controls";
@@ -42,169 +59,67 @@ function createQualityPresetField({ presets, state, handlers }) {
 
   appendChildren(controls, [
     createInlineSelectControl("质量", qualitySelect),
-    createSpacer("ok-record-quality-control-gap"),
     createInlineSelectControl("分辨率", resolutionSelect),
   ]);
   appendFieldControls(field, fieldLabel, [controls]);
   return { field, qualitySelect, resolutionSelect };
 }
 
-function renderPaintingTimerStatusLabel(button, state) {
-  if (!button) {
+function renderStatusButtonLabel(button, labelText, indicator = "none") {
+  let text = button.querySelector(".ok-record-status-text");
+  if (!text) {
+    button.textContent = "";
+    text = document.createElement("span");
+    text.className = "ok-record-status-text";
+    button.appendChild(text);
+  }
+  if (text.textContent !== labelText) {
+    text.textContent = labelText;
+  }
+
+  let icon = button.querySelector(".ok-record-status-icon");
+  if (indicator === "none") {
+    if (icon) {
+      button.removeChild(icon);
+    }
     return;
   }
-
-  let label = button.querySelector(".ok-record-button-label");
-  if (!label) {
-    clearChildren(button);
-    label = document.createElement("span");
-    label.className = "ok-record-button-label";
-    button.appendChild(label);
+  if (!icon) {
+    icon = document.createElement("div");
+    icon.setAttribute("slot", "icon");
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = '<svg viewBox="0 0 16 16" style="width: 14px; height: 14px;"><circle cx="8" cy="8" r="6"/></svg>';
+    button.appendChild(icon);
   }
+  const className = `ok-record-status-icon ok-record-status-icon-${indicator}`;
+  if (icon.className !== className) {
+    icon.className = className;
+  }
+}
 
-  clearChildren(label);
-  const indicatorClassName = state.indicatorClassName || "ok-record-timer-indicator-hidden";
-  const indicatorHidden = indicatorClassName === "ok-record-timer-indicator-hidden";
-
-  const indicatorSlot = document.createElement("span");
-  indicatorSlot.className = [
-    "ok-record-timer-indicator-slot",
-    indicatorHidden ? "ok-record-timer-indicator-slot-hidden" : "",
-  ].filter(Boolean).join(" ");
-  indicatorSlot.setAttribute("aria-hidden", "true");
-
-  const indicator = document.createElement("span");
-  indicator.className = [
-    "ok-record-timer-indicator",
-    indicatorClassName,
-  ].filter(Boolean).join(" ");
-  indicatorSlot.appendChild(indicator);
-
-  const text = document.createElement("span");
-  text.className = "ok-record-timer-text";
-  text.textContent = state.labelText || "";
-
-  appendChildren(label, [indicatorSlot, text]);
+function renderPaintingTimerStatusLabel(button, state) {
+  renderStatusButtonLabel(button, state.labelText || "", state.indicator);
 }
 
 function renderRecordingStatusLabel(button, state) {
-  if (!button) {
-    return;
-  }
-
-  const indicatorClassName = state.indicatorClassName || "";
-  const labelText = state.labelText || "";
-  if (!indicatorClassName) {
-    setButtonLabel(button, labelText);
-    return;
-  }
-
-  let label = button.querySelector(".ok-record-button-label");
-  if (!label) {
-    clearChildren(button);
-    label = document.createElement("span");
-    label.className = "ok-record-button-label";
-    button.appendChild(label);
-  }
-
-  clearChildren(label);
-
-  const indicator = document.createElement("span");
-  indicator.className = [
-    "ok-record-record-indicator",
-    indicatorClassName,
-  ].join(" ");
-  indicator.setAttribute("aria-hidden", "true");
-
-  const indicatorSlot = document.createElement("span");
-  indicatorSlot.className = "ok-record-record-indicator-slot";
-  indicatorSlot.setAttribute("aria-hidden", "true");
-  indicatorSlot.appendChild(indicator);
-
-  const text = document.createElement("span");
-  text.className = "ok-record-record-text";
-  text.textContent = labelText;
-
-  appendChildren(label, [indicatorSlot, text]);
+  renderStatusButtonLabel(button, state.labelText || "", state.indicator);
 }
 
 function renderExportStatusLabel(button, state = {}) {
-  if (!button) {
-    return;
-  }
-
-  const indicatorClassName = state.indicatorClassName || "";
-  const labelText = state.labelText || "";
-
-  let label = button.querySelector(".ok-record-button-label");
-  if (!label) {
-    clearChildren(button);
-    label = document.createElement("span");
-    label.className = "ok-record-button-label";
-    button.appendChild(label);
-  }
-
-  clearChildren(label);
-
-  const text = document.createElement("span");
-  text.className = "ok-record-export-text";
-  text.textContent = labelText;
-
-  if (indicatorClassName) {
-    const indicator = document.createElement("span");
-    indicator.className = [
-      "ok-record-export-indicator",
-      indicatorClassName,
-    ].join(" ");
-    indicator.setAttribute("aria-hidden", "true");
-
-    const indicatorSlot = document.createElement("span");
-    indicatorSlot.className = "ok-record-export-indicator-slot";
-    indicatorSlot.setAttribute("aria-hidden", "true");
-    indicatorSlot.appendChild(indicator);
-    appendChildren(label, [indicatorSlot, text]);
-    return;
-  }
-
-  appendChildren(label, [text]);
+  setButtonLabel(button, state.labelText || "");
 }
 
 function renderStepCaptureButtonLabel(button, state) {
-  if (!button) {
-    return;
-  }
-
-  let label = button.querySelector(".ok-record-button-label");
-  if (!label) {
-    clearChildren(button);
-    label = document.createElement("span");
-    label.className = "ok-record-button-label";
-    button.appendChild(label);
-  }
-
-  clearChildren(label);
   const frameCount = Number(state.frameCount) || 0;
-  const indicatorClassName = state.indicatorClassName ||
-    (frameCount > 0 ? "ok-record-step-indicator-success" : "ok-record-step-indicator-hidden");
-  const indicator = document.createElement("span");
-  indicator.className = [
-    "ok-record-step-indicator",
-    indicatorClassName,
-  ].filter(Boolean).join(" ");
-  indicator.setAttribute("aria-hidden", "true");
-
-  const text = document.createElement("span");
-  text.textContent = state.labelText || (frameCount > 0 ? `手动采样 ${frameCount} 张` : "手动采样");
-  appendChildren(label, [indicator, text]);
+  const labelText = state.active ? "正在采样…" :
+    (state.labelText || (frameCount > 0 ? `手动采样 ${frameCount} 张` : "手动采样"));
+  renderStatusButtonLabel(button, labelText, state.active ? "sampling" : (frameCount > 0 ? "success" : "none"));
+  button.setAttribute("aria-busy", String(Boolean(state.active)));
 }
 
 function setTimerStatusButtonMetrics(button) {
-  setButtonTextMetrics(button, "16px", "22px");
+  setButtonTextMetrics(button, "14px", "20px");
   button.style.fontWeight = "700";
-  const label = button.querySelector(".ok-record-button-label");
-  if (label) {
-    label.style.fontWeight = "700";
-  }
 }
 
 function renderUpdateBadge(refs, state = {}) {
@@ -233,13 +148,6 @@ function createUpdateBadgeSlot({ refs, state, handlers }) {
   refs.updateBadgeSlotNode.appendChild(refs.updateBadgeButtonNode);
   renderUpdateBadge(refs, state);
   return refs.updateBadgeSlotNode;
-}
-
-function createUpdateBadgeBalanceSlot() {
-  const slot = document.createElement("div");
-  slot.className = "ok-record-update-badge-balance-slot";
-  slot.setAttribute("aria-hidden", "true");
-  return slot;
 }
 
 function createUpdateDialog({ refs, handlers }) {
@@ -292,7 +200,7 @@ function createUpdateDialog({ refs, handlers }) {
 }
 
 function createPrimaryActionsGroup({ refs, state, buttonStates, handlers }) {
-  refs.paintingTimerDisplayButtonNode = createControlButton(
+  refs.paintingTimerDisplayButtonNode = createButton(
     buttonStates.paintingTimer.labelText,
     handlers.onPaintingTimerControl,
     "ok-record-timer-status-button ok-record-timer-status-action",
@@ -303,7 +211,7 @@ function createPrimaryActionsGroup({ refs, state, buttonStates, handlers }) {
   renderPaintingTimerStatusLabel(refs.paintingTimerDisplayButtonNode, buttonStates.paintingTimer);
   setTimerStatusButtonMetrics(refs.paintingTimerDisplayButtonNode);
 
-  refs.startRecordingButtonNode = createControlButton(
+  refs.startRecordingButtonNode = createButton(
     "开始录制",
     handlers.onToggleRecording,
     "ok-record-record-status-button",
@@ -312,7 +220,7 @@ function createPrimaryActionsGroup({ refs, state, buttonStates, handlers }) {
   refs.startRecordingButtonNode.setAttribute("aria-label", "开始、暂停或继续录制");
   renderRecordingStatusLabel(refs.startRecordingButtonNode, buttonStates.recording);
 
-  refs.captureNowButtonNode = createControlButton(
+  refs.captureNowButtonNode = createButton(
     "手动采样",
     handlers.onCaptureNow,
     "ok-record-step-status-button",
@@ -322,7 +230,6 @@ function createPrimaryActionsGroup({ refs, state, buttonStates, handlers }) {
   const timerActionRow = document.createElement("div");
   timerActionRow.className = "ok-record-primary-action-row ok-record-timer-control-row";
   appendChildren(timerActionRow, [
-    createUpdateBadgeBalanceSlot(),
     refs.paintingTimerDisplayButtonNode,
     createUpdateBadgeSlot({ refs, state, handlers }),
   ]);
@@ -391,6 +298,7 @@ function createRecordingGroup({ refs, state, ranges, handlers }) {
     "清空序列帧",
     handlers.onClearRecordingTimeline,
     "ok-record-danger-button",
+    "warning",
   );
 
   const saveDirectoryRow = createButtonRow([refs.chooseProjectOutputDirButtonNode], "ok-record-directory-row");
@@ -411,7 +319,7 @@ function createRecordingGroup({ refs, state, ranges, handlers }) {
     openDirectoryRow,
     createSpacer("ok-record-recording-button-row-gap", "div"),
     clearDirectoryRow,
-  ]);
+  ], settingsGroupOptions("ok-record-recording-settings"));
   group.classList.add("ok-record-recording-group");
   return group;
 }
@@ -483,13 +391,13 @@ function renderExportProgress(nodes, state = {}) {
 }
 
 function createExportGroup({ refs, state, ranges, presets, buttonStates, handlers }) {
+  // Recalculation rewrites this field, so wait for native editing to commit.
   const holdSecondsField = createSecondField({
     label: "每帧停留",
     value: state.exportHoldSeconds,
     min: ranges.minExportHoldSeconds,
     max: ranges.maxExportHoldSeconds,
     step: 0.001,
-    onInput: handlers.onHoldSecondsChange,
     onChange: handlers.onHoldSecondsChange,
   });
   refs.exportHoldSecondsInputNode = holdSecondsField.input;
@@ -512,7 +420,7 @@ function createExportGroup({ refs, state, ranges, presets, buttonStates, handler
 
   refs.chooseExportSequenceDirButtonNode = createButton("选择序列帧目录", handlers.onChooseExportSequenceDir);
   refs.useCurrentRecordingTimelineButtonNode = createButton("使用当前录制时间线", handlers.onUseCurrentRecordingTimeline);
-  refs.exportButtonNode = createControlButton("导出视频", handlers.onExportSession, "ok-record-export-status-button");
+  refs.exportButtonNode = createButton("导出视频", handlers.onExportSession, "ok-record-export-status-button");
   renderExportStatusLabel(refs.exportButtonNode, buttonStates.export);
   refs.exportProgressNodes = createExportProgress();
   refs.openExportFolderButtonNode = createButton("打开导出目录", handlers.onOpenExportFolder);
@@ -537,7 +445,7 @@ function createExportGroup({ refs, state, ranges, presets, buttonStates, handler
     createSpacer("ok-record-export-button-row-gap", "div"),
     exportActionRow,
     refs.exportProgressNodes.root,
-  ]);
+  ], settingsGroupOptions("ok-record-export-settings"));
   group.classList.add("ok-record-export-group");
   return group;
 }

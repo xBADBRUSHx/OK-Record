@@ -7,21 +7,9 @@ const { MockDocument, MockEvent, hasClass, textOf } = require("./helpers/mock-do
 
 function installMockDom() {
   const document = new MockDocument();
-  const timers = [];
   global.document = document;
   global.Event = MockEvent;
-  global.setTimeout = (callback) => {
-    timers.push(callback);
-    return timers.length;
-  };
-  return {
-    document,
-    flushTimers() {
-      while (timers.length > 0) {
-        timers.shift()();
-      }
-    },
-  };
+  return { document };
 }
 
 function testStructuralHelpers() {
@@ -58,10 +46,13 @@ function testFieldHelpers() {
   assert(hasClass(secondField.field, "ok-record-field"));
   assert.strictEqual(textOf(secondField.field.querySelector(".ok-record-field-label")), "采样间隔");
   assert.strictEqual(secondField.input.value, "30");
-  assert.strictEqual(secondField.input.getAttribute("role"), "spinbutton");
-  assert.strictEqual(secondField.input.getAttribute("aria-valuemin"), "1");
-  assert.strictEqual(secondField.input.getAttribute("aria-valuemax"), "3600");
-  assert.strictEqual(secondField.input.getAttribute("aria-valuenow"), "30");
+  assert.strictEqual(secondField.input.tagName, "INPUT");
+  assert.strictEqual(secondField.input.type, "text");
+  assert.strictEqual(secondField.input.min, "1");
+  assert.strictEqual(secondField.input.max, "3600");
+  assert.strictEqual(secondField.input.getAttribute("aria-label"), "采样间隔");
+  assert(!hasClass(secondField.input.parentNode, "ok-record-short-number"),
+    "standalone second fields must retain room for fractional values");
   assert.strictEqual(textOf(secondField.field.querySelector(".ok-record-unit-label")), "秒");
 
   const durationField = panelDom.createMinuteSecondField({
@@ -74,6 +65,9 @@ function testFieldHelpers() {
   assert.strictEqual(textOf(durationField.field.querySelector(".ok-record-field-label")), "视频时长");
   assert.strictEqual(durationField.minutesInput.value, "2");
   assert.strictEqual(durationField.secondsInput.value, "3.5");
+  assert(hasClass(durationField.minutesInput.parentNode, "ok-record-short-number"));
+  assert(hasClass(durationField.secondsInput.parentNode, "ok-record-duration-second"),
+    "duration seconds need more room than integer minutes");
   assert.deepStrictEqual(durationField.field.querySelectorAll(".ok-record-unit-label").map(textOf), ["分", "秒"]);
 }
 
@@ -93,16 +87,20 @@ function testSelectAndGroupHelpers() {
     },
   });
   assert.strictEqual(select.tagName, "SELECT");
+  assert.deepStrictEqual(select.children.map((node) => [node.tagName, node.value, textOf(node)]),
+    [["OPTION", "low", "低"], ["OPTION", "default", "默认"]]);
   assert.strictEqual(select.title, "质量");
   assert.strictEqual(select.getAttribute("aria-label"), "质量");
   assert.strictEqual(select.value, "default");
-  assert.deepStrictEqual(select.children.map((option) => option.value), ["low", "default"]);
-  assert.deepStrictEqual(select.children.map(textOf), ["低", "默认"]);
+  select.value = "low";
+  assert.strictEqual(changed, 0, "programmatic value synchronization must not emit a user change");
   select.dispatchEvent(new MockEvent("change"));
-  assert.strictEqual(changed, 1);
+  assert.strictEqual(changed, 1, "native change events must reach the settings owner");
+  select.disabled = true;
+  assert.strictEqual(select.disabled, true);
+  assert.strictEqual(select.dispose, undefined, "native menus need no plugin teardown");
 
   const inline = panelDom.createInlineSelectControl("分辨率", select);
-  assert.strictEqual(inline.tagName, "LABEL");
   assert(hasClass(inline, "ok-record-quality-option"));
   assert.strictEqual(textOf(inline.querySelector(".ok-record-quality-option-label")), "分辨率");
   assert(hasClass(inline.querySelector(".ok-record-quality-option-gap"), "ok-record-quality-option-gap"));
@@ -120,159 +118,172 @@ function testSelectAndGroupHelpers() {
   assert(untitledGroup.querySelector(".ok-record-group-body"), "untitled group must still render a body node");
 }
 
+function testCollapsibleGroupPreservesControls() {
+  installMockDom();
+  const expandedChanges = [];
+  let valueChanges = 0;
+  const field = panelDom.createSecondField({
+    label: "每帧停留", value: "0.909", min: 0.000001, max: 3600, step: 0.001,
+    onChange: () => { valueChanges += 1; },
+  });
+  const group = panelDom.createPanelGroup("导出设置", [field.field], {
+    collapsible: true,
+    id: "test-export-settings",
+    expanded: false,
+    onExpandedChange: (expanded) => expandedChanges.push(expanded),
+  });
+  document.body.appendChild(group);
+  const body = group.querySelector(".ok-record-group-body");
+  const toggle = group.querySelector(".ok-record-group-toggle");
+  assert.strictEqual(toggle.tagName, "SP-BUTTON", "folding must use the native button activation path");
+  assert.notStrictEqual(toggle.getAttribute("quiet"), null);
+  assert.strictEqual(toggle.getAttribute("variant"), "secondary");
+  assert.strictEqual(textOf(toggle.querySelector(".ok-record-group-title-text")), "导出设置");
+  assert(body.id, "foldable settings must expose a body target");
+  assert.strictEqual(toggle.getAttribute("aria-controls"), body.id);
+  assert.strictEqual(toggle.getAttribute("aria-expanded"), "false");
+  assert.strictEqual(body.style.display, "none");
+  assert.deepStrictEqual(expandedChanges, [], "constructing a view must not report a user toggle");
+
+  field.input.value = "0.000001";
+  field.input.dispatchEvent(new MockEvent("change"));
+  const display = field.input.parentNode.querySelector(".ok-record-number-display");
+  for (const key of ["Enter", " "]) {
+    toggle.dispatchEvent(new MockEvent("keydown", { key }));
+  }
+  assert.strictEqual(body.style.display, "none", "keydown must not duplicate the host's native click");
+  assert.deepStrictEqual(expandedChanges, []);
+  assert.deepStrictEqual(Array.from(toggle.eventListeners.keys()), ["click"]);
+
+  for (const expanded of [true, false, true]) {
+    toggle.dispatchEvent(new MockEvent("click"));
+    assert.strictEqual(toggle.getAttribute("aria-expanded"), String(expanded));
+    assert.strictEqual(body.style.display, expanded ? "flex" : "none");
+    assert.strictEqual(group.querySelector(".ok-record-group-body"), body);
+    assert.deepStrictEqual(body.children, [field.field], "folding must hide existing controls instead of replacing them");
+    assert.strictEqual(group.querySelector("input"), field.input);
+    assert.strictEqual(field.input.value, "0.000001", "folding must preserve fractional user input");
+    assert.strictEqual(field.input.parentNode.querySelector(".ok-record-number-display"), display);
+    assert.strictEqual(display.textContent, "0.000001");
+  }
+  assert.deepStrictEqual(expandedChanges, [true, false, true], "each native click must report one state change");
+  assert.strictEqual(valueChanges, 1, "folding must not synthesize numeric change events");
+  toggle.disabled = true;
+  toggle.dispatchEvent(new MockEvent("click"));
+  assert.strictEqual(toggle.getAttribute("aria-expanded"), "true");
+  assert.deepStrictEqual(expandedChanges, [true, false, true]);
+
+  const restoredGroup = panelDom.createPanelGroup("录制设置", [], {
+    collapsible: true, id: "test-recording-settings", expanded: true,
+    onExpandedChange: (expanded) => expandedChanges.push(expanded),
+  });
+  const restoredBody = restoredGroup.querySelector(".ok-record-group-body");
+  const restoredToggle = restoredGroup.querySelector(".ok-record-group-toggle");
+  assert.notStrictEqual(restoredBody.id, body.id, "settings groups must have distinct control targets");
+  assert.strictEqual(restoredToggle.getAttribute("aria-controls"), restoredBody.id);
+  assert.strictEqual(restoredToggle.getAttribute("aria-expanded"), "true");
+  assert.strictEqual(restoredBody.style.display, "flex", "a remembered expanded state must be applied on construction");
+  assert.deepStrictEqual(expandedChanges, [true, false, true]);
+}
+
 function testButtonHelpers() {
   installMockDom();
+  const events = [];
+  const button = panelDom.createButton("绘画计时", (event) => events.push(event));
+  assert.strictEqual(button.tagName, "SP-BUTTON");
+  assert.strictEqual(button.getAttribute("variant"), "secondary");
+  assert.strictEqual(button.children.length, 0, "native buttons must own their own label rendering");
+  assert.strictEqual(textOf(button), "绘画计时");
+  assert.deepStrictEqual(Array.from(button.eventListeners.keys()), ["click"],
+    "keyboard and pointer activation must be left to the native widget");
 
-  let clicks = 0;
-  const button = panelDom.createButton("导出视频", () => {
-    clicks += 1;
-  });
-  assert.strictEqual(button.tagName, "BUTTON");
-  assert.strictEqual(textOf(button), "导出视频");
-  assert(hasClass(button.querySelector(".ok-record-button-label"), "ok-record-button-label"));
+  const click = new MockEvent("click", { altKey: true, ctrlKey: true, shiftKey: true });
+  button.dispatchEvent(click);
+  assert.strictEqual(events[0], click, "native click modifiers must reach the timer handler unchanged");
+  assert.strictEqual(events[0].altKey, true);
+  button.dispatchEvent(new MockEvent("keydown", { key: "Enter" }));
+  assert.strictEqual(events.length, 1, "keydown must not synthesize a second action alongside native click");
+
+  button.disabled = true;
+  panelDom.setButtonClassName(button, "ok-record-timer-status-button");
+  assert(hasClass(button, "ok-record-control-button"));
+  assert.strictEqual(button.disabled, true, "class changes must preserve native disabled state");
   button.dispatchEvent(new MockEvent("click"));
-  assert.strictEqual(clicks, 1);
-
-  panelDom.setButtonLabel(button, "打开导出目录");
-  assert.strictEqual(button.querySelectorAll(".ok-record-button-label").length, 1);
-  assert.strictEqual(textOf(button), "打开导出目录");
-
+  assert.strictEqual(events.length, 1);
+  panelDom.setControlDisabled(button, false);
+  button.dispatchEvent(new MockEvent("click"));
+  assert.strictEqual(events.length, 2);
+  panelDom.setButtonLabel(button, "绘画总时长 00:05:23");
+  panelDom.setButtonLabel(button, "绘画总时长 00:05:23");
+  assert.strictEqual(textOf(button), "绘画总时长 00:05:23");
+  assert.strictEqual(button.children.length, 0);
   panelDom.setButtonTextMetrics(button, "16px", "22px");
   assert.strictEqual(button.style.fontSize, "16px");
   assert.strictEqual(button.style.lineHeight, "22px");
-  assert.strictEqual(button.querySelector(".ok-record-button-label").style.fontSize, "16px");
-  assert.strictEqual(button.querySelector(".ok-record-button-label").style.lineHeight, "22px");
 
-  let controlRuns = 0;
-  let lastControlEvent = null;
-  const control = panelDom.createControlButton("开始录制", (event) => {
-    controlRuns += 1;
-    lastControlEvent = event;
-  }, "ok-record-record-status-button");
-  assert.strictEqual(control.tagName, "DIV");
-  assert(hasClass(control, "ok-record-control-button"));
-  assert(hasClass(control, "ok-record-record-status-button"));
-  assert.strictEqual(control.getAttribute("role"), "button");
-  assert.strictEqual(control.getAttribute("tabindex"), "0");
-
-  control.dispatchEvent(new MockEvent("click"));
-  control.dispatchEvent(new MockEvent("keydown", { key: "Enter" }));
-  const spaceEvent = new MockEvent("keydown", { key: " " });
-  control.dispatchEvent(spaceEvent);
-  assert.strictEqual(controlRuns, 3);
-  assert.strictEqual(spaceEvent.defaultPrevented, true);
-  control.dispatchEvent(new MockEvent("pointerdown", { altKey: true, ctrlKey: true, shiftKey: true }));
-  control.dispatchEvent(new MockEvent("click"));
-  assert.strictEqual(controlRuns, 4);
-  assert.strictEqual(lastControlEvent.type, "click");
-  assert.strictEqual(lastControlEvent.altKey, true);
-  assert.strictEqual(lastControlEvent.ctrlKey, true);
-  assert.strictEqual(lastControlEvent.shiftKey, true);
-  control.dispatchEvent(new MockEvent("pointerdown"));
-  control.dispatchEvent(new MockEvent("click"));
-  assert.strictEqual(controlRuns, 5);
-  assert.strictEqual(lastControlEvent.altKey, false);
-  assert.strictEqual(lastControlEvent.ctrlKey, false);
-  assert.strictEqual(lastControlEvent.shiftKey, false);
-
-  panelDom.setControlDisabled(control, true);
-  assert.strictEqual(control.disabled, true);
-  assert.strictEqual(control.getAttribute("aria-disabled"), "true");
-  assert.strictEqual(control.getAttribute("tabindex"), "-1");
-  assert(hasClass(control, "ok-record-control-disabled"));
-  control.dispatchEvent(new MockEvent("click"));
-  assert.strictEqual(controlRuns, 5, "disabled control button must not run click handlers");
-
-  panelDom.setControlDisabled(control, false);
-  assert.strictEqual(control.disabled, false);
-  assert.strictEqual(control.getAttribute("aria-disabled"), "false");
-  assert.strictEqual(control.getAttribute("tabindex"), "0");
-  assert(!hasClass(control, "ok-record-control-disabled"));
+  let ordinaryClicks = 0;
+  const warning = panelDom.createButton("清空序列帧", () => { ordinaryClicks += 1; }, "ok-record-danger-button", "warning");
+  assert.strictEqual(warning.tagName, "SP-BUTTON", "ordinary actions must use the same built-in widget as the timer");
+  assert.strictEqual(warning.getAttribute("variant"), "warning", "destructive actions must request the native red warning variant");
+  warning.dispatchEvent(new MockEvent("click"));
+  warning.disabled = true;
+  warning.dispatchEvent(new MockEvent("click"));
+  assert.strictEqual(ordinaryClicks, 1);
+  panelDom.setControlDisabled(warning, false);
+  warning.dispatchEvent(new MockEvent("click"));
+  assert.strictEqual(ordinaryClicks, 2, "ordinary native buttons must resume after re-enabling");
+  const row = panelDom.createButtonRow([button, warning]);
+  assert.deepStrictEqual(row.children, [button, warning]);
 }
 
-function testNumericEditor() {
-  const { flushTimers } = installMockDom();
-  const events = [];
+function testNativeNumericInput() {
+  const { document } = installMockDom();
+  const values = [];
   const field = panelDom.createSecondField({
-    label: "每帧停留",
-    value: 1.25,
-    min: 0.001,
-    max: 3600,
-    step: 0.001,
-    onInput: () => events.push("input"),
-    onChange: () => events.push("change"),
+    label: "每帧停留", value: 0.909, min: 0.000001, max: 3600, step: 0.001,
+    onInput: (event) => values.push(["input", event.target.value]),
+    onChange: (event) => values.push(["change", event.target.value]),
   });
-
-  const control = field.input;
-  assert(hasClass(control, "ok-record-number-input"));
-  assert(hasClass(control, "ok-record-short-number"));
-  assert.strictEqual(textOf(control.querySelector(".ok-record-number-value")), "1.25");
-  assert.strictEqual(control.getAttribute("aria-valuenow"), "1.25");
-  assert.strictEqual(control.getAttribute("aria-valuetext"), null);
-
-  control.dispatchEvent(new MockEvent("click"));
-  flushTimers();
-  assert(hasClass(control, "ok-record-number-editing"));
-  assert.strictEqual(control.querySelector(".ok-record-number-value").style.display, "none");
-  let editor = control.querySelector("input");
-  assert(editor, "numeric editor must create a transient text input while editing");
-  assert.strictEqual(editor.type, "text");
-  assert.strictEqual(editor.inputMode, "decimal");
-  assert.strictEqual(editor.getAttribute("inputmode"), "decimal");
-  assert.strictEqual(editor.min, "0.001");
-  assert.strictEqual(editor.max, "3600");
-  assert.strictEqual(editor.step, "0.001");
-  assert.strictEqual(editor.style.textAlign, "right");
-
-  editor.value = "2.5";
-  editor.dispatchEvent(new MockEvent("input"));
-  assert.strictEqual(control.value, "2.5");
-  assert.strictEqual(control.getAttribute("aria-valuenow"), "2.5");
-  assert.deepStrictEqual(events, ["input"]);
-
-  editor.dispatchEvent(new MockEvent("blur"));
-  assert.strictEqual(control.querySelector("input"), null);
-  assert(!hasClass(control, "ok-record-number-editing"));
-  assert.strictEqual(control.querySelector(".ok-record-number-value").style.display, "");
-  assert.deepStrictEqual(events, ["input", "change"]);
-
-  control.dispatchEvent(new MockEvent("click"));
-  flushTimers();
-  editor = control.querySelector("input");
-  editor.value = "9";
-  editor.dispatchEvent(new MockEvent("input"));
-  editor.dispatchEvent(new MockEvent("keydown", { key: "Escape" }));
-  assert.strictEqual(control.value, "2.5", "Escape must restore the value from before editing");
-  assert.strictEqual(control.querySelector("input"), null);
-}
-
-function testNumericDisabledState() {
-  installMockDom();
-  const field = panelDom.createSecondField({
-    label: "空闲暂停计时",
-    value: 300,
-    min: 1,
-    max: 86400,
-    step: 0.1,
-  });
-  const control = field.input;
-
-  control.disabled = true;
-  assert(hasClass(control, "ok-record-number-disabled"));
-  assert.strictEqual(control.getAttribute("aria-disabled"), "true");
-  assert.strictEqual(control.tabIndex, -1);
-  control.dispatchEvent(new MockEvent("click"));
-  assert.strictEqual(control.querySelector("input"), null, "disabled numeric editor must not enter edit mode");
-
-  control.disabled = false;
-  assert(!hasClass(control, "ok-record-number-disabled"));
-  assert.strictEqual(control.getAttribute("aria-disabled"), "false");
-  assert.strictEqual(control.tabIndex, 0);
+  document.body.appendChild(field.field);
+  const input = field.input;
+  assert.strictEqual(input.tagName, "INPUT");
+  assert.strictEqual(input.type, "text");
+  assert.strictEqual(input.getAttribute("inputmode"), "decimal");
+  assert.strictEqual(input.value, "0.909");
+  const control = input.parentNode;
+  const display = control.querySelector(".ok-record-number-display");
+  assert.strictEqual(display.textContent, "0.909");
+  assert.strictEqual(display.getAttribute("aria-hidden"), "true");
+  input.value = "0.000001";
+  input.dispatchEvent(new MockEvent("input"));
+  input.dispatchEvent(new MockEvent("change"));
+  assert.deepStrictEqual(values, [["input", "0.000001"], ["change", "0.000001"]],
+    "fractional text must reach the existing numeric validation without widget rounding");
+  assert.strictEqual(display.textContent, "0.000001", "native edits must update the passive readout");
+  panelDom.setNumericInputValue(input, "2.");
+  assert.strictEqual(input.value, "2.", "programmatic synchronization must preserve fractional edit text");
+  assert.strictEqual(display.textContent, "2.");
+  panelDom.setNumericInputValue(input, "2.5");
+  assert.strictEqual(display.textContent, "2.5", "controller recalculations must also update the readout");
+  assert.strictEqual(values.length, 2, "controller writes must not dispatch synthetic user edit events");
+  input.dispatchEvent(new MockEvent("focus"));
+  input.dispatchEvent(new MockEvent("blur"));
+  assert.strictEqual(input.parentNode, control);
+  assert.strictEqual(control.querySelector(".ok-record-number-display"), display);
+  assert.deepStrictEqual(control.children, [input, display], "focus changes must reuse both native editor and readout");
+  assert.strictEqual(document.querySelectorAll("input").length, 1,
+    "editing must reuse the persistent native input");
+  assert.deepStrictEqual(Array.from(input.eventListeners.keys()), ["input", "change"]);
+  panelDom.setControlDisabled(input, true);
+  assert.strictEqual(input.disabled, true);
+  panelDom.setControlDisabled(input, false);
+  assert.strictEqual(input.disabled, false);
 }
 
 testStructuralHelpers();
 testFieldHelpers();
 testSelectAndGroupHelpers();
+testCollapsibleGroupPreservesControls();
 testButtonHelpers();
-testNumericEditor();
-testNumericDisabledState();
+testNativeNumericInput();
+console.log("panel-dom tests passed");

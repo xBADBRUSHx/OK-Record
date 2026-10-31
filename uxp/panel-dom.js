@@ -55,201 +55,54 @@ function createUnitLabel(label) {
   return unit;
 }
 
-function createNumericEditor({ className = "", min, max, step, value, onInput, onChange }) {
+function createNumericInput({ title, className = "", min, max, step, value, onInput, onChange }) {
   const control = document.createElement("div");
-  const valueNode = document.createElement("span");
-  let currentValue = String(value);
-  let minValue = String(min);
-  let maxValue = String(max);
-  let stepValue = String(step);
-  let disabled = false;
-  let editInput = null;
-  let editingStartValue = currentValue;
-
-  control.className = ["ok-record-number-input", className].filter(Boolean).join(" ");
-  control.setAttribute("role", "spinbutton");
-  control.setAttribute("tabindex", "0");
-  control.setAttribute("aria-valuemin", minValue);
-  control.setAttribute("aria-valuemax", maxValue);
-
-  valueNode.className = "ok-record-number-value";
-  control.appendChild(valueNode);
-
-  function syncValueDisplay() {
-    valueNode.textContent = currentValue;
-    const numericValue = Number(currentValue);
-    if (Number.isFinite(numericValue)) {
-      control.setAttribute("aria-valuenow", String(numericValue));
-      control.removeAttribute("aria-valuetext");
-    } else {
-      control.removeAttribute("aria-valuenow");
-      control.setAttribute("aria-valuetext", currentValue);
-    }
-    if (editInput && editInput.value !== currentValue) {
-      editInput.value = currentValue;
-    }
-  }
-
-  function dispatchNumericEvent(type) {
-    control.dispatchEvent(new Event(type, { bubbles: true }));
-  }
-
-  function finishEditing(commit) {
-    if (!editInput) {
-      return;
-    }
-    const input = editInput;
-    editInput = null;
-    if (commit) {
-      currentValue = input.value;
-    } else {
-      currentValue = editingStartValue;
-    }
-    if (input.parentNode) {
-      input.parentNode.removeChild(input);
-    }
-    valueNode.style.display = "";
-    control.classList.remove("ok-record-number-editing");
-    syncValueDisplay();
-    if (commit) {
-      dispatchNumericEvent("change");
-    }
-  }
-
-  function beginEditing() {
-    if (disabled || editInput) {
-      return;
-    }
-    editingStartValue = currentValue;
-    editInput = document.createElement("input");
-    editInput.type = "text";
-    editInput.className = "ok-record-number-editor-input";
-    editInput.inputMode = "decimal";
-    editInput.setAttribute("inputmode", "decimal");
-    editInput.min = minValue;
-    editInput.max = maxValue;
-    editInput.step = stepValue;
-    editInput.value = currentValue;
-    editInput.style.textAlign = "right";
-    editInput.addEventListener("input", () => {
-      currentValue = editInput.value;
-      syncValueDisplay();
-      dispatchNumericEvent("input");
-    });
-    editInput.addEventListener("blur", () => {
-      finishEditing(true);
-    });
-    editInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        finishEditing(true);
-        control.focus();
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        finishEditing(false);
-        control.focus();
-      }
-    });
-
-    valueNode.style.display = "none";
-    control.classList.add("ok-record-number-editing");
-    control.appendChild(editInput);
-    setTimeout(() => {
-      if (editInput) {
-        editInput.focus();
-        if (typeof editInput.select === "function") {
-          editInput.select();
-        }
-      }
-    }, 0);
-  }
-
-  Object.defineProperty(control, "value", {
-    get() {
-      return currentValue;
-    },
-    set(nextValue) {
-      currentValue = String(nextValue);
-      syncValueDisplay();
-    },
-  });
-  Object.defineProperty(control, "min", {
-    get() {
-      return minValue;
-    },
-    set(nextValue) {
-      minValue = String(nextValue);
-      control.setAttribute("aria-valuemin", minValue);
-      if (editInput) {
-        editInput.min = minValue;
-      }
-    },
-  });
-  Object.defineProperty(control, "max", {
-    get() {
-      return maxValue;
-    },
-    set(nextValue) {
-      maxValue = String(nextValue);
-      control.setAttribute("aria-valuemax", maxValue);
-      if (editInput) {
-        editInput.max = maxValue;
-      }
-    },
-  });
-  Object.defineProperty(control, "step", {
-    get() {
-      return stepValue;
-    },
-    set(nextValue) {
-      stepValue = String(nextValue);
-      if (editInput) {
-        editInput.step = stepValue;
-      }
-    },
-  });
-  Object.defineProperty(control, "disabled", {
-    get() {
-      return disabled;
-    },
-    set(nextValue) {
-      disabled = Boolean(nextValue);
-      if (disabled) {
-        finishEditing(true);
-      }
-      control.classList.toggle("ok-record-number-disabled", disabled);
-      control.setAttribute("aria-disabled", String(disabled));
-      control.tabIndex = disabled ? -1 : 0;
-    },
-  });
-
-  control.addEventListener("click", () => {
-    beginEditing();
-  });
-  control.addEventListener("keydown", (event) => {
-    if (event.target !== control) {
-      return;
-    }
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      beginEditing();
-    }
-  });
+  control.className = ["ok-record-number-control", className].filter(Boolean).join(" ");
+  const input = document.createElement("input");
+  // UXP number widgets can round fractional values; domain handlers own numeric validation.
+  input.type = "text";
+  input.inputMode = "decimal";
+  input.setAttribute("inputmode", "decimal");
+  input.setAttribute("aria-label", title);
+  input.className = "ok-record-number-input";
+  input.min = String(min);
+  input.max = String(max);
+  input.step = String(step);
+  input.value = String(value);
+  const display = document.createElement("span");
+  display.className = "ok-record-number-display";
+  display.setAttribute("aria-hidden", "true");
+  display.textContent = input.value;
+  appendChildren(control, [input, display]);
+  // Only the native input owns the value, focus, selection and edit events.
+  input.addEventListener("input", () => syncNumericInputDisplay(input));
+  input.addEventListener("change", () => syncNumericInputDisplay(input));
   if (onInput) {
-    control.addEventListener("input", onInput);
+    input.addEventListener("input", onInput);
   }
   if (onChange) {
-    control.addEventListener("change", onChange);
+    input.addEventListener("change", onChange);
   }
+  return { control, input };
+}
 
-  syncValueDisplay();
-  return control;
+function syncNumericInputDisplay(input) {
+  const display = input.parentNode.querySelector(".ok-record-number-display");
+  if (display.textContent !== input.value) {
+    display.textContent = input.value;
+  }
+}
+
+function setNumericInputValue(input, value) {
+  input.value = String(value);
+  syncNumericInputDisplay(input);
 }
 
 function createMinuteSecondField({ label, parts, minuteMax, secondMax, secondStep, onInput, onChange }) {
   const field = createFieldContainer();
   const fieldLabel = createFieldLabel(label);
-  const minutesInput = createNumericEditor({
+  const minutes = createNumericInput({
+    title: `${label}（分）`,
     className: "ok-record-short-number",
     min: 0,
     max: minuteMax,
@@ -258,8 +111,9 @@ function createMinuteSecondField({ label, parts, minuteMax, secondMax, secondSte
     onInput,
     onChange,
   });
-  const secondsInput = createNumericEditor({
-    className: "ok-record-short-number",
+  const seconds = createNumericInput({
+    title: `${label}（秒）`,
+    className: "ok-record-duration-second",
     min: 0,
     max: secondMax,
     step: secondStep,
@@ -269,19 +123,19 @@ function createMinuteSecondField({ label, parts, minuteMax, secondMax, secondSte
   });
 
   appendFieldControls(field, fieldLabel, [
-    minutesInput,
+    minutes.control,
     createUnitLabel("分"),
-    secondsInput,
+    seconds.control,
     createUnitLabel("秒"),
   ]);
-  return { field, minutesInput, secondsInput };
+  return { field, minutesInput: minutes.input, secondsInput: seconds.input };
 }
 
 function createSecondField({ label, value, min, max, step, onInput, onChange }) {
   const field = createFieldContainer();
   const fieldLabel = createFieldLabel(label);
-  const input = createNumericEditor({
-    className: "ok-record-short-number",
+  const number = createNumericInput({
+    title: label,
     min,
     max,
     step,
@@ -290,12 +144,12 @@ function createSecondField({ label, value, min, max, step, onInput, onChange }) 
     onChange,
   });
 
-  appendFieldControls(field, fieldLabel, [input, createUnitLabel("秒")]);
-  return { field, input };
+  appendFieldControls(field, fieldLabel, [number.control, createUnitLabel("秒")]);
+  return { field, input: number.input };
 }
 
 function createInlineSelectControl(label, select) {
-  const control = document.createElement("label");
+  const control = document.createElement("div");
   control.className = "ok-record-quality-option";
 
   const text = document.createElement("span");
@@ -312,13 +166,14 @@ function createInlineSelectControl(label, select) {
 
 function createPresetSelect({ title, options, value, onChange }) {
   const select = document.createElement("select");
+  select.className = "ok-record-preset-select";
   select.title = title;
   select.setAttribute("aria-label", title);
   for (const option of options) {
-    const item = document.createElement("option");
-    item.value = option.id;
-    item.textContent = option.label;
-    select.appendChild(item);
+    const node = document.createElement("option");
+    node.value = option.id;
+    node.textContent = option.label;
+    select.appendChild(node);
   }
   select.value = value;
   select.addEventListener("change", onChange);
@@ -363,7 +218,32 @@ function createPanelGroup(titleText, children, options = {}) {
     rightRule.className = "ok-record-group-title-rule";
     rightRule.setAttribute("aria-hidden", "true");
 
-    appendChildren(title, [leftRule, titleTextNode, rightRule]);
+    let heading = titleTextNode;
+    if (options.collapsible) {
+      body.id = `${options.id}-body`;
+      body.setAttribute("id", body.id);
+      const toggle = createButton("", () => {
+        const expanded = toggle.getAttribute("aria-expanded") !== "true";
+        updateExpanded(expanded);
+        options.onExpandedChange(expanded);
+      }, "ok-record-group-toggle");
+      toggle.setAttribute("quiet", "true");
+      toggle.setAttribute("aria-controls", body.id);
+      const icon = document.createElement("div");
+      icon.setAttribute("slot", "icon");
+      icon.setAttribute("aria-hidden", "true");
+      icon.className = "ok-record-group-toggle-icon";
+      appendChildren(toggle, [titleTextNode, icon]);
+      function updateExpanded(expanded) {
+        toggle.setAttribute("aria-expanded", String(expanded));
+        body.style.display = expanded ? "flex" : "none";
+        const path = expanded ? "M2 4 L6 8 L10 4" : "M4 2 L8 6 L4 10";
+        icon.innerHTML = `<svg viewBox="0 0 12 12" style="width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.5"><path d="${path}"/></svg>`;
+      }
+      updateExpanded(options.expanded);
+      heading = toggle;
+    }
+    appendChildren(title, [leftRule, heading, rightRule]);
     appendChildren(group, [title, body]);
   } else {
     group.appendChild(body);
@@ -371,100 +251,24 @@ function createPanelGroup(titleText, children, options = {}) {
   return group;
 }
 
-function createButton(labelText, onClick, className = "") {
-  const button = document.createElement("button");
-  if (className) {
-    button.className = className;
-  }
+function createButton(labelText, onClick, className = "", variant = "secondary") {
+  // Built-in UXP buttons own activation, focus, disabled feedback and click modifiers.
+  const button = document.createElement("sp-button");
+  button.setAttribute("variant", variant);
+  setButtonClassName(button, className);
   setButtonLabel(button, labelText);
-  button.addEventListener("click", () => {
-    const result = onClick();
-    if (result && typeof result.catch === "function") {
-      result.catch((error) => {
-        console.log("[OK-Record] button action failed:", error);
-      });
-    }
-  });
-  return button;
-}
-
-function getActivationModifiers(event) {
-  return {
-    altKey: Boolean(event && event.altKey),
-    ctrlKey: Boolean(event && event.ctrlKey),
-    shiftKey: Boolean(event && event.shiftKey),
-    metaKey: Boolean(event && event.metaKey),
-  };
-}
-
-function hasActivationModifier(modifiers) {
-  return Boolean(modifiers && (modifiers.altKey || modifiers.ctrlKey || modifiers.shiftKey || modifiers.metaKey));
-}
-
-function createNormalizedActivationEvent(event, pointerModifiers) {
-  if (!event || event.type !== "click" || !hasActivationModifier(pointerModifiers)) {
-    return event;
-  }
-  const eventModifiers = getActivationModifiers(event);
-  return {
-    type: event.type,
-    target: event.target,
-    currentTarget: event.currentTarget,
-    altKey: eventModifiers.altKey || pointerModifiers.altKey,
-    ctrlKey: eventModifiers.ctrlKey || pointerModifiers.ctrlKey,
-    shiftKey: eventModifiers.shiftKey || pointerModifiers.shiftKey,
-    metaKey: eventModifiers.metaKey || pointerModifiers.metaKey,
-    originalEvent: event,
-    preventDefault() {
-      if (typeof event.preventDefault === "function") {
-        event.preventDefault();
-      }
-    },
-  };
-}
-
-function createControlButton(labelText, onClick, className = "") {
-  const control = document.createElement("div");
-  control.className = ["ok-record-control-button", className].filter(Boolean).join(" ");
-  control.setAttribute("role", "button");
-  control.setAttribute("tabindex", "0");
-  control.disabled = false;
-  setButtonLabel(control, labelText);
-  let pointerActivationModifiers = null;
-
-  const run = (event) => {
-    if (control.disabled || control.getAttribute("aria-disabled") === "true") {
-      pointerActivationModifiers = null;
+  button.addEventListener("click", (event) => {
+    if (button.disabled) {
       return;
     }
-    const normalizedEvent = createNormalizedActivationEvent(event, pointerActivationModifiers);
-    pointerActivationModifiers = null;
-    const result = onClick(normalizedEvent);
+    const result = onClick(event);
     if (result && typeof result.catch === "function") {
       result.catch((error) => {
         console.log("[OK-Record] control action failed:", error);
       });
     }
-  };
-
-  control.addEventListener("pointerdown", (event) => {
-    pointerActivationModifiers = getActivationModifiers(event);
   });
-  control.addEventListener("mousedown", (event) => {
-    const mouseModifiers = getActivationModifiers(event);
-    if (!pointerActivationModifiers || hasActivationModifier(mouseModifiers)) {
-      pointerActivationModifiers = mouseModifiers;
-    }
-  });
-  control.addEventListener("click", run);
-  control.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" && event.key !== " ") {
-      return;
-    }
-    event.preventDefault();
-    run(event);
-  });
-  return control;
+  return button;
 }
 
 function createButtonRow(buttons, className = "") {
@@ -474,39 +278,21 @@ function createButtonRow(buttons, className = "") {
 }
 
 function setButtonClassName(button, ...classNames) {
-  if (!button) {
-    return;
+  if (button) {
+    button.className = ["ok-record-control-button", ...classNames].filter(Boolean).join(" ");
   }
-  button.className = classNames.filter(Boolean).join(" ");
 }
 
 function setButtonLabel(button, labelText) {
-  if (!button) {
-    return;
+  if (button && button.textContent !== labelText) {
+    button.textContent = labelText;
   }
-
-  let label = button.querySelector(".ok-record-button-label");
-  if (!label) {
-    clearChildren(button);
-    label = document.createElement("span");
-    label.className = "ok-record-button-label";
-    button.appendChild(label);
-  }
-  clearChildren(label);
-  label.textContent = labelText;
 }
 
 function setButtonTextMetrics(button, fontSize, lineHeight) {
-  if (!button) {
-    return;
-  }
-  button.style.fontSize = fontSize;
-  button.style.lineHeight = lineHeight;
-
-  const label = button.querySelector(".ok-record-button-label");
-  if (label) {
-    label.style.fontSize = fontSize;
-    label.style.lineHeight = lineHeight;
+  if (button) {
+    button.style.fontSize = fontSize;
+    button.style.lineHeight = lineHeight;
   }
 }
 
@@ -515,13 +301,6 @@ function setControlDisabled(control, disabled) {
     return;
   }
   control.disabled = Boolean(disabled);
-  control.setAttribute("aria-disabled", String(Boolean(disabled)));
-  control.setAttribute("tabindex", disabled ? "-1" : "0");
-  if (disabled) {
-    control.classList.add("ok-record-control-disabled");
-  } else {
-    control.classList.remove("ok-record-control-disabled");
-  }
 }
 
 module.exports = {
@@ -533,12 +312,12 @@ module.exports = {
   createFieldLabel,
   createMinuteSecondField,
   createSecondField,
+  setNumericInputValue,
   createInlineSelectControl,
   createPresetSelect,
   appendFieldControls,
   createPanelGroup,
   createButton,
-  createControlButton,
   createButtonRow,
   setButtonClassName,
   setButtonLabel,

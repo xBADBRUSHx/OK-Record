@@ -10,6 +10,25 @@ Run this checklist in Photoshop after loading or installing the release package.
 - [ ] Photoshop opens the OK-Record panel without UXP errors.
 - [ ] The loaded plugin payload matches the release package when payload verification is available.
 
+## Native Panel Controls Across Photoshop Versions
+
+- [ ] On a 1920x1080 display, test Windows scaling at 100%, 125%, 150% and 200%, including moving between monitors. Check widths 280/320/450 and heights 240/520: primary actions remain readable; settings scroll when expanded. A remembered Photoshop window may retain its previous size; resize it manually for these cases.
+- [ ] Recording/export groups initially collapse; mouse and native Tab/Enter/Space expand/collapse each heading once. Confirm fields retain edited values, focused edits commit normally, recordings/exports continue, and panel hide/show preserves each group's current expansion. Folding changes content only, not the floating window's outer size.
+- [ ] At 280px width, show an available-update badge and check that timer text and the download entry fit. Inspect `0.909`/`0.000001`, duration seconds, Chinese directory buttons and preset wrapping without clipping or overlap.
+
+- [ ] Run on Photoshop 27.11 and an older supported host; record exact versions, OS and display scaling. Browser and mock checks do not prove native rendering or interaction latency.
+- [ ] All panel, update/notice and completion-dialog actions use built-in UXP Spectrum buttons with the accepted outlined appearance. The clear action uses native `warning` for red text/border. Check native hover/press/focus feedback and disabled contrast without clipped text.
+- [ ] Inspect timer dots (active red, ready green, idle/paused yellow, none before start/after end), recording dots (active/error red, paused/away yellow, none when idle), and manual-sampling dots (sampling yellow, saved green, none before any samples). Labels and counts stay synchronized. Repeated clock ticks must retain the icon, and remount must restore the current status.
+- [ ] Activate with mouse, Tab/Enter/Space, and Alt+click the timer to end it. Check both icon and text areas. Each activation runs once; disabled actions cannot run from either area. The completion dialog supports its existing dismiss/folder actions.
+- [ ] Open and switch both native presets repeatedly by mouse and keyboard. Escape/outside click cancel normally; selecting an option updates the setting once, and programmatic restoration does not emit a change.
+- [ ] Check dropdown behavior at the panel edges, after scrolling/resizing and after hide/show. No plugin popup or global menu listener should exist.
+- [ ] Enter `0.1`, `0.909` and `0.000001` in the per-frame field, then move focus to a preset/button. The persistent text input retains precision through the existing numeric owner; invalid/out-of-range values follow existing validation. Repeat the duration minute/second and recording-delay fields.
+- [ ] Inspect numeric fields unfocused: transparent background, thin outline and right-aligned values. Click and Tab/Shift+Tab into every field: the same permanent native input appears with readable caret/selection and native editing alignment/focus feedback. Leaving the field restores the right-aligned readout. Disabled fields show a dim readout and cannot edit; re-enabling restores normal focus. No extra Tab stops or synthetic key handling should appear. Record the exact version and screenshot rather than treating source CSS checks as visual proof.
+- [ ] Verify controller recalculations/restores and invalid-value normalization refresh the readout, including duration/hold coupling, input precision and panel hide/show; no stale number or duplicated edit event should remain.
+- [ ] Recording/export state disables and re-enables native fields correctly; presets/settings persist across the existing lifecycle.
+- [ ] Inspect normal and narrow widths: readable Chinese labels, native control text, automatic wrapping of the preset row, and scrollable content without overlapping actions.
+- [ ] Compare repeated panel clicks, menu open/close and numeric editing in the creator's actual Photoshop workflow. Automated source/package checks are not a performance result.
+
 ## Capture And Storage
 
 - [ ] Open a saved local PSD/PSB and clear any manual sequence-frame output root.
@@ -144,3 +163,7 @@ Delivery corrections preserve local collaboration/scoped documents on disk while
 Release verification includes a clean public-source snapshot, the public-upload audit, local JS/native/diagnostic/package gates, both Windows installers, and an isolated bundled FFmpeg encoding smoke. The public update manifest points to GitHub 1.0.9; its netdisk URL remains empty until the creator replaces the old netdisk package. No Photoshop install is performed by this release task.
 
 Remaining coverage: no macOS build/runtime environment; no claim of a diagnosed root cause for the original Code 1000 report; no power-loss durability guarantee; no demonstrated simultaneous-mutation failure across separate addon environments. The reviewed missing-first-frame and startup-error paths are covered by focused automated fixtures, not a new creator host session.
+
+## v1.0.17 Release Scope - 2026-10-31
+
+The creator authorized publication of the compact panel and its update notification on 2026-10-31. The release includes the current native-control, numeric-readout and folding changes following public v1.0.9; intermediate 1.0.10-1.0.16 packages were local candidates. This authorization does not record a completed Photoshop/DPI interaction matrix: the current host cases above remain open. Build/package checks establish source and delivery consistency, not real-host rendering acceptance. No Photoshop installation is part of publication.

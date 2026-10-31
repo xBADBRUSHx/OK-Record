@@ -15,6 +15,7 @@ const panelView = require("./panel-view");
 const {
   setButtonClassName,
   setControlDisabled,
+  setNumericInputValue,
 } = require("./panel-dom");
 const {
   appendCaptureDiagnosticsLines,
@@ -2952,13 +2953,13 @@ function readIntervalMinutesFromPanel() {
   const value = Number(rawValue);
   if (!Number.isFinite(value)) {
     if (intervalSecondsInputNode) {
-      intervalSecondsInputNode.value = String(currentSeconds);
+      setNumericInputValue(intervalSecondsInputNode, currentSeconds);
     }
     throw new Error(`采样间隔（秒）必须在 ${MIN_INTERVAL_SECONDS} 到 ${MAX_INTERVAL_SECONDS} 之间`);
   }
   const seconds = Math.min(MAX_INTERVAL_SECONDS, Math.max(MIN_INTERVAL_SECONDS, Math.round(value)));
   if (intervalSecondsInputNode) {
-    intervalSecondsInputNode.value = String(seconds);
+    setNumericInputValue(intervalSecondsInputNode, seconds);
   }
   return seconds / SECONDS_PER_MINUTE;
 }
@@ -3166,10 +3167,10 @@ function getExportFrameCountForProfile() {
 function updateExportDurationInputs(durationSeconds) {
   const durationParts = exportProfileModel.getDurationParts(durationSeconds);
   if (exportDurationMinutesInputNode) {
-    exportDurationMinutesInputNode.value = String(durationParts.minutes);
+    setNumericInputValue(exportDurationMinutesInputNode, durationParts.minutes);
   }
   if (exportDurationSecondsInputNode) {
-    exportDurationSecondsInputNode.value = formatNumberValue(durationParts.seconds);
+    setNumericInputValue(exportDurationSecondsInputNode, formatNumberValue(durationParts.seconds));
   }
 }
 
@@ -3184,26 +3185,26 @@ function updateHoldSecondsInput(durationSeconds) {
 
   const frameCount = getExportFrameCountForProfile();
   if (frameCount <= 0 || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
-    exportHoldSecondsInputNode.value = formatSecondsValue(recorderState.exportHoldSeconds || DEFAULT_EXPORT_HOLD_SECONDS);
+    setNumericInputValue(exportHoldSecondsInputNode, formatSecondsValue(recorderState.exportHoldSeconds || DEFAULT_EXPORT_HOLD_SECONDS));
     return;
   }
-  exportHoldSecondsInputNode.value = formatSecondsValue(
+  setNumericInputValue(exportHoldSecondsInputNode, formatSecondsValue(
     exportProfileModel.calculateExportTiming(durationSeconds, frameCount, outputFps).sourceHoldSeconds,
-  );
+  ));
 }
 
 function updateIntervalInputs() {
   if (intervalSecondsInputNode) {
-    intervalSecondsInputNode.value = String(getIntervalTotalSeconds(recorderState.intervalMinutes));
+    setNumericInputValue(intervalSecondsInputNode, getIntervalTotalSeconds(recorderState.intervalMinutes));
   }
 }
 
 function updateIdleCaptureInputs() {
   if (idleCaptureDelaySecondsInputNode) {
-    idleCaptureDelaySecondsInputNode.value = formatNumberValue(recorderState.idleCaptureDelaySeconds);
+    setNumericInputValue(idleCaptureDelaySecondsInputNode, formatNumberValue(recorderState.idleCaptureDelaySeconds));
   }
   if (idleCaptureMaxWaitSecondsInputNode) {
-    idleCaptureMaxWaitSecondsInputNode.value = formatNumberValue(recorderState.idleCaptureMaxWaitSeconds);
+    setNumericInputValue(idleCaptureMaxWaitSecondsInputNode, formatNumberValue(recorderState.idleCaptureMaxWaitSeconds));
   }
 }
 
@@ -3457,7 +3458,7 @@ function getPaintingTimerElapsedSeconds() {
 
 function updatePaintingTimerInputs() {
   if (paintingTimerSecondsInputNode) {
-    paintingTimerSecondsInputNode.value = formatNumberValue(paintingTimerState.idleTimeoutSeconds);
+    setNumericInputValue(paintingTimerSecondsInputNode, formatNumberValue(paintingTimerState.idleTimeoutSeconds));
   }
 }
 
@@ -4248,72 +4249,40 @@ function assignPanelNodeReferences(refs) {
 
 
 
-function getRecordingIndicatorClassName() {
-  if (recorderState.state === RECORDER_STATES.error && recorderState.lastError) {
-    return "ok-record-record-indicator-error";
-  }
-  if (isRecordingPaused() || recordingPauseRequested) {
-    return "ok-record-record-indicator-paused";
-  }
-  if (recordingDocumentAway) {
-    return "ok-record-record-indicator-paused";
-  }
-  if (recordingLoopActive || recorderState.state === RECORDER_STATES.recording) {
-    return "ok-record-record-indicator-active";
-  }
-  return "";
-}
-
-function formatRecordingControlLabel() {
-  if (recorderState.state === RECORDER_STATES.error && recorderState.lastError) {
-    return "录制失败";
-  }
-  if (isRecordingPaused() || recordingPauseRequested) {
-    return `暂停录制 ${getRecordingFrameCountText()}`;
-  }
-  if (recordingDocumentAway) {
-    return `等待原文档 ${getRecordingFrameCountText()}`;
-  }
-  if (recordingLoopActive || recorderState.state === RECORDER_STATES.recording) {
-    return `录制中 ${getRecordingFrameCountText()}`;
-  }
-  return "开始录制";
-}
-
-function getPaintingTimerIndicatorClassName() {
-  const elapsedSeconds = getPaintingTimerElapsedSeconds();
-  if (paintingTimerState.active) {
-    return "ok-record-timer-indicator-active";
-  }
-  if (paintingTimerState.ended || (!paintingTimerState.enabled && elapsedSeconds <= 0)) {
-    return "ok-record-timer-indicator-hidden";
-  }
-  if (paintingTimerState.enabled && !isPaintingTimerIdleStopped()) {
-    return "ok-record-timer-indicator-waiting";
-  }
-  return "ok-record-timer-indicator-idle";
-}
-
 function getRecordingButtonViewState() {
-  return {
-    indicatorClassName: getRecordingIndicatorClassName(),
-    labelText: formatRecordingControlLabel(),
-  };
+  if (recorderState.state === RECORDER_STATES.error && recorderState.lastError) {
+    return { indicator: "error", labelText: "录制失败" };
+  }
+  if (isRecordingPaused() || recordingPauseRequested) {
+    return { indicator: "paused", labelText: `暂停录制 ${getRecordingFrameCountText()}` };
+  }
+  if (recordingDocumentAway) {
+    return { indicator: "paused", labelText: `等待原文档 ${getRecordingFrameCountText()}` };
+  }
+  if (recordingLoopActive || recorderState.state === RECORDER_STATES.recording) {
+    return { indicator: "active", labelText: `录制中 ${getRecordingFrameCountText()}` };
+  }
+  return { indicator: "none", labelText: "开始录制" };
 }
 
 function getStepCaptureButtonViewState() {
   const frameCount = Number(recorderState.stepFrameCount) || 0;
   return {
     frameCount,
-    indicatorClassName: stepCaptureActive ?
-      "ok-record-step-indicator-sampling" :
-      (frameCount > 0 ? "ok-record-step-indicator-success" : "ok-record-step-indicator-hidden"),
+    active: stepCaptureActive,
   };
 }
 
 function getPaintingTimerButtonViewState() {
+  let indicator = "none";
+  if (paintingTimerState.active) {
+    indicator = "active";
+  } else if (!paintingTimerState.ended &&
+    (paintingTimerState.enabled || getPaintingTimerElapsedSeconds() > 0)) {
+    indicator = paintingTimerState.enabled && !isPaintingTimerIdleStopped() ? "waiting" : "idle";
+  }
   return {
-    indicatorClassName: getPaintingTimerIndicatorClassName(),
+    indicator,
     labelText: formatPaintingTimerControlLabel(),
   };
 }
@@ -4322,24 +4291,20 @@ function getExportButtonViewState() {
   if (recorderState.state === RECORDER_STATES.exporting ||
     recorderState.lastExportStatus === EXPORT_STATUSES.exporting) {
     return {
-      indicatorClassName: "ok-record-export-indicator-exporting",
       labelText: "导出视频（正在导出）",
     };
   }
   if (recorderState.lastExportStatus === EXPORT_STATUSES.success) {
     return {
-      indicatorClassName: "ok-record-export-indicator-success",
       labelText: "导出视频（成功）",
     };
   }
   if (recorderState.lastExportStatus === EXPORT_STATUSES.failure) {
     return {
-      indicatorClassName: "ok-record-export-indicator-failure",
       labelText: "导出视频（失败）",
     };
   }
   return {
-    indicatorClassName: "",
     labelText: "导出视频",
   };
 }
@@ -4566,7 +4531,6 @@ function updateControlState() {
   if (startRecordingButtonNode) {
     setButtonClassName(
       startRecordingButtonNode,
-      "ok-record-control-button",
       "ok-record-record-status-button",
       activeRecordingSession ? "ok-record-state-active" : "",
     );
@@ -4582,7 +4546,6 @@ function updateControlState() {
   if (captureNowButtonNode) {
     setButtonClassName(
       captureNowButtonNode,
-      "ok-record-control-button",
       "ok-record-step-status-button",
     );
     panelView.renderStepCaptureButtonLabel(captureNowButtonNode, getStepCaptureButtonViewState());
@@ -4595,10 +4558,8 @@ function updateControlState() {
     paintingTimerDisplayButtonNode.title = timerActionLabel;
     paintingTimerDisplayButtonNode.setAttribute("aria-label", timerActionLabel);
     paintingTimerDisplayButtonNode.setAttribute("aria-pressed", String(paintingTimerState.enabled));
-    panelView.setTimerStatusButtonMetrics(paintingTimerDisplayButtonNode);
     setButtonClassName(
       paintingTimerDisplayButtonNode,
-      "ok-record-control-button",
       "ok-record-timer-status-button",
       "ok-record-timer-status-action",
       paintingTimerState.active ? "ok-record-timer-clock-active" : "",
@@ -4632,14 +4593,11 @@ function updateControlState() {
       recorderState.exportSourceFrameCount > 0 :
       Boolean(recorderState.activeSession);
     const exportButtonViewState = getExportButtonViewState();
-    const exportStatusVisible = Boolean(exportButtonViewState.indicatorClassName);
     const exportInProgress = recorderState.state === RECORDER_STATES.exporting;
     setButtonClassName(
       exportButtonNode,
-      "ok-record-control-button",
       "ok-record-export-status-button",
       recorderState.state === RECORDER_STATES.exporting ? "ok-record-state-active" : "",
-      exportStatusVisible ? "ok-record-export-state-visible" : "",
     );
     setControlDisabled(exportButtonNode, busy || recordingWriteActive || !hasExportSource);
     panelView.renderExportStatusLabel(exportButtonNode, exportButtonViewState);

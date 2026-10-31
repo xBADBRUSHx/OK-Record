@@ -2,7 +2,7 @@
   "id": "com.badbrush.okrecord",
   "name": "OK-Record",
   "manifestVersion": 6,
-  "version": "1.0.9",
+  "version": "1.0.17",
   "main": "main.js",
   "featureFlags": {
     "enableAlerts": true
@@ -22,7 +22,7 @@
         "default": "OK-Record"
       },
       "minimumSize": {
-        "width": 250,
+        "width": 280,
         "height": 200
       },
       "maximumSize": {
@@ -30,12 +30,12 @@
         "height": 2000
       },
       "preferredDockedSize": {
-        "width": 450,
-        "height": 750
+        "width": 320,
+        "height": 520
       },
       "preferredFloatingSize": {
-        "width": 450,
-        "height": 750
+        "width": 320,
+        "height": 520
       },
       "icons": [
         {

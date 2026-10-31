@@ -410,14 +410,14 @@
       </div>
 
       <h2 id="download">1. 下载哪个版本</h2>
-      <p>下载页面：<a href="https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.9" target="_blank" rel="noopener">Win OK-Record v1.0.9</a></p>
+      <p>下载页面：<a href="https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.17" target="_blank" rel="noopener">Win OK-Record v1.0.17</a></p>
       <p><strong>★ 仅支持 Photoshop 2023 24.4.0 或更高版本。</strong></p>
       <p>Release 页面里有两个 <code>.ccx</code> 安装文件：</p>
       <ul>
         <li><span class="step-title">OK-Record_with-ffmpeg.ccx</span>：推荐普通用户下载。已经内置 FFmpeg，安装后可以直接导出视频。</li>
         <li><span class="step-title">OK-Record.ccx</span>：轻量版。适合已经安装 FFmpeg，或者知道如何配置 FFmpeg 的用户。</li>
       </ul>
-      <p>插件打开面板时会检查 <code>update.json</code>。如果发现新版本，绘画计时行右侧会出现蓝色“可更新”按钮，点击后可以选择 GitHub 或网盘下载新版安装文件。</p>
+      <p>插件打开面板时会检查公开版本。如果发现新版本，绘画计时行右侧会出现“可更新”按钮，点击后可打开下载页面，手动下载安装新版 .ccx 文件。</p>
       <p>如果你不确定选哪个，就下载 <code>OK-Record_with-ffmpeg.ccx</code>。</p>
 
       <h2 id="install">2. 安装插件</h2>
@@ -427,6 +427,8 @@
         <li>安装完成后，重新打开 Photoshop。</li>
         <li>在 Photoshop 增效工具菜单中找到 OK-Record 即可打开插件面板。</li>
       </ol>
+      <p>面板默认大小为 320×520，可按需调整大小。绘画计时、录制和手动采样始终显示在顶部；OK-Record 设置和导出设置默认折叠，点击标题展开或收起。</p>
+      <p>按钮和下拉菜单使用 Photoshop 原生控件，绘画计时、录制和手动采样按钮会显示当前状态。</p>
       <figure class="screenshot">
         <div class="screenshot-frame">
           <img src="images/02-install-ccx.jpg" alt="Creative Cloud Desktop 安装确认窗口" loading="lazy" onload="this.closest('.screenshot').classList.add('is-loaded')" onerror="this.remove()">
@@ -508,6 +510,7 @@
 
       <h2 id="record">5. OK-Record 设置</h2>
       <p>OK-Record 设置主要用于控制绘画计时、自动序列帧录制和手动采样。</p>
+      <p>点击“OK-Record 设置”标题可展开采样参数和目录按钮，再次点击可收起。</p>
       <p>设置好参数后，可以把面板缩到最小，刚好显示绘画计时、开始录制和手动采样三个主要功能。</p>
       <figure class="screenshot screenshot-compact">
         <div class="screenshot-frame">
@@ -589,6 +592,7 @@
 
       <h2 id="export">6. 导出设置</h2>
       <p>导出设置用于把序列帧合成为 MP4 视频。</p>
+      <p>点击“导出设置”标题展开导出选项和按钮。</p>
       <p>录制中请先暂停再导出。暂停后可以直接导出，也可以继续录制，新的序列帧会接在原来的尾号后面。</p>
       <p>导出时会显示当前进度和已用时间；显示 100% 时，视频已保存完成。完成后点击“打开导出目录”查看视频，或点击“确定”关闭提示。错误和录制恢复详情仍可在面板底部选中复制。</p>
       <ul>
@@ -610,6 +614,7 @@
         <li><span class="step-title">质量预设</span>：控制视频压缩质量。质量越高，画面越清晰，文件也会更大。</li>
         <li><span class="step-title">分辨率</span>：控制导出视频的最大尺寸。分辨率越高，细节越完整，导出文件也会更大。</li>
       </ul>
+      <p>“每帧停留”支持小数，例如 0.909 秒；输入小数点时不会提前改写数值。数值框未编辑时显示透明底、细描边和右对齐数字，点击后可直接编辑。</p>
 
       <h2 id="files">7. 文件保存在哪里</h2>
       <p>如果 Photoshop 文档已经保存，默认会保存在 PSD 同级目录的项目文件夹里。</p>
@@ -695,8 +700,7 @@
         "下载页面：": "Download page:",
         "：推荐普通用户下载。已经内置 FFmpeg，安装后可以直接导出视频。": ": recommended for most users. FFmpeg is included, so you can export videos immediately after installation.",
         "：轻量版。适合已经安装 FFmpeg，或者知道如何配置 FFmpeg 的用户。": ": lightweight version. Use it if FFmpeg is already installed or you know how to configure FFmpeg yourself.",
-        "插件打开面板时会检查": "When the panel opens, the plugin checks",
-        "。如果发现新版本，绘画计时行右侧会出现蓝色“可更新”按钮，点击后可以选择 GitHub 或网盘下载新版安装文件。": ". If a newer version is found, a blue \"Update\" button appears at the right side of the painting-timer row. Click it to choose GitHub or netdisk download.",
+        "插件打开面板时会检查公开版本。如果发现新版本，绘画计时行右侧会出现“可更新”按钮，点击后可打开下载页面，手动下载安装新版 .ccx 文件。": "When the panel opens, the plugin checks the public version. If a newer version is available, an Update button appears at the right side of the painting-timer row. Click it to open the download page, then manually download and install the new .ccx file.",
         "。": ".",
         "如果你不确定选哪个，就下载": "If you are not sure which one to choose, download the",
         "版本。": "version.",
@@ -708,6 +712,8 @@
         "后，按你的 UXP 加载方式加载解压出来的插件目录。": "file, then load the extracted plugin directory using your UXP loading workflow.",
         "安装完成后，重新打开 Photoshop。": "After installation, reopen Photoshop.",
         "在 Photoshop 增效工具菜单中找到 OK-Record 即可打开插件面板。": "Find OK-Record in Photoshop's Plugins menu to open the plugin panel.",
+        "面板默认大小为 320×520，可按需调整大小。绘画计时、录制和手动采样始终显示在顶部；OK-Record 设置和导出设置默认折叠，点击标题展开或收起。": "The panel defaults to 320×520 and can be resized. Painting Timer, Start Recording, and Manual Capture stay at the top. OK-Record Settings and Export Settings start collapsed; click a heading to expand or collapse its settings.",
+        "按钮和下拉菜单使用 Photoshop 原生控件，绘画计时、录制和手动采样按钮会显示当前状态。": "Buttons and dropdowns use Photoshop's native controls. The painting timer, recording, and manual capture buttons show their current status.",
         "Creative Cloud Desktop 安装确认窗口。": "Creative Cloud Desktop installation confirmation window.",
         "截图待放：Creative Cloud Desktop 安装确认窗口。": "Screenshot placeholder: Creative Cloud Desktop installation confirmation window.",
         "Creative Cloud Desktop 显示 OK-Record 已安装。": "Creative Cloud Desktop showing OK-Record installed.",
@@ -752,6 +758,7 @@
         "OK-Record 面板整体界面，标出绘画计时、空闲暂停绘画计时、OK-Record 设置和导出设置。": "OK-Record panel overview, showing the painting timer, idle painting pause timer, OK-Record settings, and export settings.",
         "截图待放：OK-Record 面板整体界面，标出绘画计时、空闲暂停绘画计时、OK-Record 设置和导出设置。": "Screenshot placeholder: OK-Record panel overview, showing the painting timer, idle painting pause timer, OK-Record settings, and export settings.",
         "OK-Record 设置主要用于控制绘画计时、自动序列帧录制和手动采样。": "OK-Record settings mainly control the painting timer, automatic image sequence recording, and Manual Capture.",
+        "点击“OK-Record 设置”标题可展开采样参数和目录按钮，再次点击可收起。": "Click the OK-Record Settings heading to show capture parameters and folder buttons. Click it again to collapse them.",
         "设置好参数后，可以把面板缩到最小，刚好显示绘画计时、开始录制和手动采样三个主要功能。": "After setting the parameters, you can shrink the panel to its minimum size and keep the three main controls visible: Painting Timer, Start Recording, and Manual Capture.",
         "OK-Record 面板缩到最小时显示三个主要功能。": "OK-Record panel at its minimum size, showing the three main controls.",
         "截图待放：OK-Record 面板缩到最小时显示三个主要功能。": "Screenshot placeholder: OK-Record panel at its minimum size, showing the three main controls.",
@@ -793,6 +800,7 @@
         "延迟采样：到达采样时间后，先等待 Photoshop 空闲，再保存画面。": "Delayed capture: after the sampling time arrives, wait for Photoshop to become idle before saving the canvas.",
         "最长等待时间：如果一直没有等到空闲，超过这个时间后仍会保存一帧。": "Maximum wait time: if Photoshop never becomes idle, a frame is still saved after this time is reached.",
         "导出设置用于把序列帧合成为 MP4 视频。": "Export settings combine image sequence frames into an MP4 video.",
+        "点击“导出设置”标题展开导出选项和按钮。": "Click the Export Settings heading to show export options and buttons.",
         "录制中请先暂停再导出。暂停后可以直接导出，也可以继续录制，新的序列帧会接在原来的尾号后面。": "Pause before exporting. After pausing, you can export directly or continue recording; new frames continue after the existing frame numbers.",
         "导出时会显示当前进度和已用时间；显示 100% 时，视频已保存完成。完成后点击“打开导出目录”查看视频，或点击“确定”关闭提示。错误和录制恢复详情仍可在面板底部选中复制。": "Export shows progress and elapsed time; 100% means the video has been saved. Choose Open Export Folder to find it, or OK to dismiss the notice. Error and recording recovery details remain selectable at the bottom of the panel.",
         "导出视频：使用当前或已选择的序列帧目录导出 MP4。": "Export Video: exports an MP4 from the current or selected image sequence folder.",
@@ -809,6 +817,7 @@
         "：控制视频压缩质量。质量越高，画面越清晰，文件也会更大。": ": controls video compression quality. Higher quality keeps the image clearer and creates a larger file.",
         "分辨率": "Resolution",
         "：控制导出视频的最大尺寸。分辨率越高，细节越完整，导出文件也会更大。": ": controls the maximum exported video size. Higher resolution preserves more detail and creates a larger file.",
+        "“每帧停留”支持小数，例如 0.909 秒；输入小数点时不会提前改写数值。数值框未编辑时显示透明底、细描边和右对齐数字，点击后可直接编辑。": "Hold per Frame accepts decimal values, such as 0.909 seconds, without rewriting the value while you type the decimal point. Unfocused numeric fields show a transparent background, a thin outline, and right-aligned values. Click a field to edit it.",
         "如果 Photoshop 文档已经保存，默认会保存在 PSD 同级目录的项目文件夹里。": "If the Photoshop document has been saved, files are saved in a project folder beside the PSD by default.",
         "frames": "frames",
         "：自动录制保存的序列帧。": ": image sequence frames saved by automatic recording.",

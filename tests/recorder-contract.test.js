@@ -264,16 +264,16 @@ assert(
 const panelEntryPoint = manifest.entryPoints.find((entryPoint) => entryPoint.type === "panel" && entryPoint.id === contract.productNaming.jsPanelId);
 assert(panelEntryPoint, "manifest must expose the OK-Record panel entry point");
 assert.strictEqual(panelEntryPoint.label.default, contract.productNaming.displayName, "manifest panel label must use the branded product spelling");
-assert.strictEqual(panelEntryPoint.minimumSize.width, 250, "manifest panel minimum width must allow the compact narrow layout");
+assert.strictEqual(panelEntryPoint.minimumSize.width, 280, "manifest panel minimum width must allow the compact narrow layout");
 assert.strictEqual(panelEntryPoint.minimumSize.height, 200, "manifest panel minimum height must allow the compact primary-action layout");
 assert(panelEntryPoint.maximumSize.height >= 2000, "manifest panel maximum height must not clip the current control surface");
 assert(panelEntryPoint.maximumSize.width >= 2000, "manifest panel maximum width must leave room for future controls");
-assert.strictEqual(panelEntryPoint.preferredDockedSize.width, 450, "manifest panel docked width must use the 450px default layout standard");
-assert.strictEqual(panelEntryPoint.preferredDockedSize.height, 750, "manifest panel docked height must use the 750px default layout standard");
-assert.strictEqual(panelEntryPoint.preferredFloatingSize.width, 450, "manifest panel floating width must use the 450px default layout standard");
-assert.strictEqual(panelEntryPoint.preferredFloatingSize.height, 750, "manifest panel floating height must use the 750px default layout standard");
-assert(panelEntryPoint.preferredDockedSize.height >= 720, "manifest panel docked height should fit the current control surface");
-assert(panelEntryPoint.preferredFloatingSize.height >= 750, "manifest panel floating height should fit the current control surface");
+assert.strictEqual(panelEntryPoint.preferredDockedSize.width, 320, "manifest panel docked width must use the 320px compact layout standard");
+assert.strictEqual(panelEntryPoint.preferredDockedSize.height, 520, "manifest panel docked height must use the 520px compact layout standard");
+assert.strictEqual(panelEntryPoint.preferredFloatingSize.width, 320, "manifest panel floating width must use the 320px compact layout standard");
+assert.strictEqual(panelEntryPoint.preferredFloatingSize.height, 520, "manifest panel floating height must use the 520px compact layout standard");
+assert(panelEntryPoint.preferredDockedSize.height >= panelEntryPoint.minimumSize.height);
+assert(panelEntryPoint.preferredFloatingSize.height >= panelEntryPoint.minimumSize.height);
 assert(
   !manifest.entryPoints.some((entryPoint) => entryPoint.type === "command" && entryPoint.id === "okRecordPingNative"),
   "manifest must not expose the retired Native test command",
@@ -321,13 +321,6 @@ assert(!uxpMain.includes("function formatPaintingTimerStatus"), "UXP painting ti
 assert(!uxpMain.includes("ok-record-status ok-record-timer-status"), "UXP painting timer must not create a separate status-log DOM node");
 assert(uxpMain.includes("formatPaintingTimerControlLabel"), "UXP painting timer display button must own the elapsed-time label");
 assert(!uxpMain.includes("getPaintingTimerControlLabelParts"), "UXP painting timer display button must not keep the split status/time label path");
-assert(uxpMain.includes("getPaintingTimerIndicatorClassName"), "UXP painting timer indicator color must derive from timer state");
-assert(uxpMain.includes('return "ok-record-timer-indicator-active"'), "UXP painting timer indicator must use red active state while timing");
-assert(uxpMain.includes("const elapsedSeconds = getPaintingTimerElapsedSeconds();"), "UXP painting timer indicator must derive paused and waiting visibility from elapsed time");
-assert(uxpMain.includes("if (paintingTimerState.ended || (!paintingTimerState.enabled && elapsedSeconds <= 0))"), "UXP painting timer indicator must hide before timing starts and after ended state");
-assert(uxpMain.includes("paintingTimerState.enabled && !isPaintingTimerIdleStopped()"), "UXP painting timer indicator must classify waiting-for-canvas-change separately");
-assert(uxpMain.includes('return "ok-record-timer-indicator-waiting"'), "UXP painting timer indicator must use green for waiting-for-canvas-change state");
-assert(uxpMain.includes('return "ok-record-timer-indicator-idle"'), "UXP painting timer indicator must use yellow for idle and manually paused states");
 assert(!uxpMain.includes("return `${formatPaintingTimerState()} ${formatDurationClock(elapsedSeconds)}`"), "UXP painting timer status button must not show waiting/paused words after timing starts");
 assert(uxpMain.includes('paintingTimerDisplayButtonNode.setAttribute("aria-pressed"'), "UXP painting timer status button must expose toggle state");
 assert(!uxpMain.includes("ok-record-icon-button"), "UXP painting timer must not keep a separate icon button after moving reset/end into the status button");
@@ -772,7 +765,7 @@ assert(panelViewModule.includes("可更新"), "panel view must label the availab
 assert(panelViewModule.includes("showUpdateDialog"), "panel view must own the update download dialog rendering");
 assert(panelStylesModule.includes(".ok-record-update-badge"), "panel styles must style the available-update badge");
 assert(panelStylesModule.includes(".ok-record-update-dialog"), "panel styles must style the update download dialog");
-assert(localDocumentation.includes("蓝色“可更新”按钮"), "user guide must describe the visible available-update badge");
+assert(localDocumentation.includes("“可更新”按钮"), "user guide must describe the visible available-update badge");
 {
   const brandedSources = [
     readme,

@@ -1,9 +1,9 @@
 {
   "schema": "ok-record.update-manifest.v1",
-  "version": "1.0.9",
-  "releaseDate": "2026-10-10",
-  "releasePageUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.9",
-  "downloadUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/download/v1.0.9/OK-Record_with-ffmpeg.ccx",
-  "netdiskUrl": "https://pan.baidu.com/s/1lnMUdz3QvqJ8hHFxFokEVw?pwd=9527",
-  "summary": "v1.0.9 改善 CMYK 文档采样、异常中断后的录制恢复和取色时的采样判断；导出新增实时进度及简洁完成提示，步骤图保存更稳定。已有 FFmpeg 可选轻量版，其他用户推荐内置 FFmpeg 版。"
+  "version": "1.0.17",
+  "releaseDate": "2026-10-31",
+  "releasePageUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.17",
+  "downloadUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/download/v1.0.17/OK-Record_with-ffmpeg.ccx",
+  "netdiskUrl": "",
+  "summary": "v1.0.17 提供更紧凑的面板布局，设置分组可折叠，减少绘画时遮挡；统一原生按钮与下拉菜单，保留计时、录制和采样状态提示及 Alt 点击；改善小数输入和数值显示同步。"
 }

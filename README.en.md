@@ -10,11 +10,11 @@ It does not continuously record your screen. Instead, it saves snapshots of the 
 
 Download the `.ccx` installer from GitHub Releases:
 
-[Win OK-Record v1.0.9](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.9)
+[Win OK-Record v1.0.17](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.17)
 
 User guide with screenshots: [OK-Record User Guide](https://xbadbrushx.github.io/OK-Record/)
 
-When the panel opens, the plugin checks the public version. If a newer version is available, a blue update button appears at the right side of the painting-timer row; users can click it and choose GitHub or the netdisk link to manually download the new `.ccx` installer.
+When the panel opens, the plugin checks the public version. If a newer version is available, an update button appears at the right side of the painting-timer row. Click it to open the download page, then manually download and install the new `.ccx` file.
 
 The current public package is a Windows test build. The release page provides two `.ccx` installers:
 
@@ -24,6 +24,12 @@ The current public package is a Windows test build. The release page provides tw
 - `OK-Record.ccx`: lightweight installer for users who already have FFmpeg installed or want to configure it themselves.
 
 The author currently does not have a macOS development environment and cannot deploy or test the macOS version. macOS users need to download the source code and adapt, build, and test it themselves.
+
+## What's New in v1.0.17
+
+- The compact panel defaults to 320×520. `OK-Record Settings` and `Export Settings` start collapsed; click a heading to expand or collapse its settings.
+- Uses Photoshop's native buttons and dropdowns while keeping status indicators for the painting timer, recording, and manual capture.
+- Fixes premature rewriting of decimal values in `Hold per Frame`, preserving input precision. Unfocused numeric fields keep a transparent background, a thin outline, and right-aligned values.
 
 ## Features
 

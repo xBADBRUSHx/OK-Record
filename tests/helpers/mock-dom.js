@@ -60,6 +60,18 @@ class MockElement {
     return this.children.length > 0 ? this.children[0] : null;
   }
 
+  get textContent() {
+    return this.children.length ? this.children.map((child) => child.textContent).join("") : this._textContent;
+  }
+
+  set textContent(value) {
+    for (const child of this.children) {
+      child.parentNode = null;
+    }
+    this.children = [];
+    this._textContent = String(value == null ? "" : value);
+  }
+
   appendChild(child) {
     if (child.parentNode) {
       child.parentNode.removeChild(child);
