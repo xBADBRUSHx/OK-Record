@@ -25,9 +25,9 @@ const fonts = declarations("body *")["font-family"];
 assert(fonts.includes('"Microsoft YaHei"'), "Chinese labels need an explicit Windows family");
 assert(fonts.includes('"PingFang SC"'), "Chinese labels need an explicit macOS family");
 
-// Native buttons and presets own their surfaces and interaction states.
+// Native buttons, presets and numeric editors own their surfaces and interaction states.
 for (const rule of styles.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-  if (!/ok-record-(?:preset-select|group-toggle(?=[\s:.,]|$)|[\w-]*(?:button|badge)(?=[\s:.,]|$))/.test(rule[1])) {
+  if (!/ok-record-(?:number-input|preset-select|group-toggle(?=[\s:.,]|$)|[\w-]*(?:button|badge)(?=[\s:.,]|$))/.test(rule[1])) {
     continue;
   }
   const customChrome = /(?:^|;)\s*(?:appearance|-webkit-appearance|background(?:-color)?|border|border-color|border-radius|box-shadow|transition)\s*:/m;
@@ -36,7 +36,8 @@ for (const rule of styles.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
   assert(!/:(?:hover|focus|active)/.test(rule[1]), "native focus/press feedback must stay with the host");
 }
 for (const retired of ["ok-record-preset-menu", "ok-record-preset-arrow", "ok-record-preset-option",
-  "ok-record-number-editor", "ok-record-number-value", "ok-record-control-disabled", "ok-record-button-label"]) {
+  "ok-record-number-editor", "ok-record-number-value", "ok-record-number-display", "ok-record-number-control",
+  "ok-record-control-disabled", "ok-record-button-label"]) {
   assert(!styles.includes(retired), `retired custom widget styles must be removed: ${retired}`);
 }
 
@@ -44,13 +45,16 @@ assert.strictEqual(declarations(".ok-record-quality-field")["flex-wrap"], "wrap"
 assert.strictEqual(declarations(".ok-record-quality-controls")["flex-wrap"], "wrap",
   "preset fields must remain usable in narrow panels");
 assert.strictEqual(declarations(".ok-record-quality-option .ok-record-preset-select").width, "88px");
-assert.strictEqual(declarations(".ok-record-number-control").width, "88px",
-  "standalone numeric fields must leave room for the minimum fractional hold value");
-assert.strictEqual(declarations(".ok-record-short-number").width, "56px");
-assert.strictEqual(declarations(".ok-record-duration-second").width, "72px");
-assert.strictEqual(declarations(".ok-record-number-control").background, "transparent");
-assert.strictEqual(declarations(".ok-record-number-display")["text-align"], "right",
-  "compact layout must preserve the accepted unfocused numeric readout");
+const numericInput = declarations(".ok-record-number-input");
+assert.strictEqual(numericInput.width, "60px", "all numeric fields must use the accepted compact width");
+assert.strictEqual(numericInput.flex, "0 0 60px", "numeric fields must retain the same width in flex rows");
+for (const retiredWidth of [".ok-record-short-number", ".ok-record-duration-second"]) {
+  assert(!styles.includes(retiredWidth), "minute and second fields must not override the common numeric width");
+}
+for (const property of ["opacity", "visibility", "display", "position", "z-index", "pointer-events"]) {
+  assert.strictEqual(numericInput[property], undefined,
+    "native editing must remain visible and directly clickable in the normal layout");
+}
 assert.strictEqual(declarations(".ok-record-field").flex, "0 0 auto");
 assert.strictEqual(declarations(".ok-record-field-controls").gap, "0",
   "input/unit layout must keep the UXP-supported explicit spacing path");

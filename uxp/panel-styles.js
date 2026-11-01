@@ -476,73 +476,16 @@ module.exports = `
     pointer-events: none;
   }
 
-  .ok-record-number-control {
+  .ok-record-number-input {
     box-sizing: border-box;
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    flex: 0 0 88px;
-    width: 88px;
+    flex: 0 0 60px;
+    width: 60px;
     height: 28px;
     min-height: 28px;
-    padding: 4px 8px;
-    border: 1px solid #5a5a5a;
-    border-radius: 6px;
-    background: transparent;
-    color: #ffffff;
-    font-size: 14px;
-    line-height: 18px;
-    cursor: text;
-  }
-
-  .ok-record-number-input {
-    appearance: none;
-    box-sizing: border-box;
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    min-height: 0;
     margin: 0;
-    padding: 4px 8px;
-    border: 0;
-    border-radius: 6px;
-    background: ${PANEL_BACKGROUND};
     font-size: 14px;
     line-height: 18px;
     cursor: text;
-    opacity: 0;
-  }
-
-  .ok-record-number-display {
-    display: block;
-    width: 100%;
-    min-width: 0;
-    overflow: hidden;
-    text-align: right;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    font-variant-numeric: tabular-nums;
-    pointer-events: none;
-  }
-
-  .ok-record-number-input:focus {
-    opacity: 1;
-  }
-
-  .ok-record-number-input:focus + .ok-record-number-display {
-    display: none;
-  }
-
-  .ok-record-number-input:disabled {
-    opacity: 0;
-  }
-
-  .ok-record-number-input:disabled + .ok-record-number-display {
-    display: block;
-    color: #8f8f8f;
   }
 
   .ok-record-preset-select {
@@ -617,16 +560,6 @@ module.exports = `
     padding: 0;
     accent-color: #b3b2ff;
     cursor: pointer;
-  }
-
-  .ok-record-short-number {
-    flex-basis: 56px;
-    width: 56px;
-  }
-
-  .ok-record-duration-second {
-    flex-basis: 72px;
-    width: 72px;
   }
 
   .ok-record-unit-label {

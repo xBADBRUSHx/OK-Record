@@ -2,7 +2,7 @@
   "id": "com.badbrush.okrecord",
   "name": "OK-Record",
   "manifestVersion": 6,
-  "version": "1.0.17",
+  "version": "1.0.20",
   "main": "main.js",
   "featureFlags": {
     "enableAlerts": true

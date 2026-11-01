@@ -1,5 +1,8 @@
 "use strict";
 
+const { formatNumberValue } = require("./status-messages");
+const numericInputStates = new WeakMap();
+
 function clearChildren(node) {
   while (node.firstChild) {
     node.removeChild(node.firstChild);
@@ -55,9 +58,7 @@ function createUnitLabel(label) {
   return unit;
 }
 
-function createNumericInput({ title, className = "", min, max, step, value, onInput, onChange }) {
-  const control = document.createElement("div");
-  control.className = ["ok-record-number-control", className].filter(Boolean).join(" ");
+function createNumericInput({ title, min, max, step, value, onInput, onChange }) {
   const input = document.createElement("input");
   // UXP number widgets can round fractional values; domain handlers own numeric validation.
   input.type = "text";
@@ -68,34 +69,63 @@ function createNumericInput({ title, className = "", min, max, step, value, onIn
   input.min = String(min);
   input.max = String(max);
   input.step = String(step);
-  input.value = String(value);
-  const display = document.createElement("span");
-  display.className = "ok-record-number-display";
-  display.setAttribute("aria-hidden", "true");
-  display.textContent = input.value;
-  appendChildren(control, [input, display]);
-  // Only the native input owns the value, focus, selection and edit events.
-  input.addEventListener("input", () => syncNumericInputDisplay(input));
-  input.addEventListener("change", () => syncNumericInputDisplay(input));
-  if (onInput) {
-    input.addEventListener("input", onInput);
-  }
-  if (onChange) {
-    input.addEventListener("change", onChange);
-  }
-  return { control, input };
+  numericInputStates.set(input, { value: String(value), presentedValue: "", editing: false });
+  presentNumericInputValue(input);
+  // Keep the native editor visible: UXP text edits are not ordinary DOM layers.
+  input.addEventListener("focus", () => {
+    getNumericInputValue(input);
+    numericInputStates.get(input).editing = true;
+    presentNumericInputValue(input);
+  });
+  input.addEventListener("input", (event) => {
+    const state = numericInputStates.get(input);
+    state.value = input.value;
+    state.presentedValue = input.value;
+    if (onInput) {
+      onInput(event);
+    }
+  });
+  input.addEventListener("change", (event) => {
+    getNumericInputValue(input);
+    if (onChange) {
+      onChange(event);
+    }
+    if (!numericInputStates.get(input).editing) {
+      presentNumericInputValue(input);
+    }
+  });
+  input.addEventListener("blur", () => {
+    getNumericInputValue(input);
+    numericInputStates.get(input).editing = false;
+    presentNumericInputValue(input);
+  });
+  return input;
 }
 
-function syncNumericInputDisplay(input) {
-  const display = input.parentNode.querySelector(".ok-record-number-display");
-  if (display.textContent !== input.value) {
-    display.textContent = input.value;
+function presentNumericInputValue(input) {
+  const state = numericInputStates.get(input);
+  const numericValue = Number(state.value);
+  const text = !state.editing && state.value.trim() && Number.isFinite(numericValue) ?
+    formatNumberValue(numericValue, 2) : state.value;
+  if (input.value !== text) {
+    input.value = text;
   }
+  state.presentedValue = text;
+}
+
+function getNumericInputValue(input) {
+  const state = numericInputStates.get(input);
+  // A presentation write, including blur before change, is never a new numeric edit.
+  if (input.value !== state.presentedValue) {
+    state.value = input.value;
+    state.presentedValue = input.value;
+  }
+  return state.value;
 }
 
 function setNumericInputValue(input, value) {
-  input.value = String(value);
-  syncNumericInputDisplay(input);
+  numericInputStates.get(input).value = String(value);
+  presentNumericInputValue(input);
 }
 
 function createMinuteSecondField({ label, parts, minuteMax, secondMax, secondStep, onInput, onChange }) {
@@ -103,7 +133,6 @@ function createMinuteSecondField({ label, parts, minuteMax, secondMax, secondSte
   const fieldLabel = createFieldLabel(label);
   const minutes = createNumericInput({
     title: `${label}（分）`,
-    className: "ok-record-short-number",
     min: 0,
     max: minuteMax,
     step: 1,
@@ -113,7 +142,6 @@ function createMinuteSecondField({ label, parts, minuteMax, secondMax, secondSte
   });
   const seconds = createNumericInput({
     title: `${label}（秒）`,
-    className: "ok-record-duration-second",
     min: 0,
     max: secondMax,
     step: secondStep,
@@ -123,12 +151,12 @@ function createMinuteSecondField({ label, parts, minuteMax, secondMax, secondSte
   });
 
   appendFieldControls(field, fieldLabel, [
-    minutes.control,
+    minutes,
     createUnitLabel("分"),
-    seconds.control,
+    seconds,
     createUnitLabel("秒"),
   ]);
-  return { field, minutesInput: minutes.input, secondsInput: seconds.input };
+  return { field, minutesInput: minutes, secondsInput: seconds };
 }
 
 function createSecondField({ label, value, min, max, step, onInput, onChange }) {
@@ -144,8 +172,8 @@ function createSecondField({ label, value, min, max, step, onInput, onChange }) 
     onChange,
   });
 
-  appendFieldControls(field, fieldLabel, [number.control, createUnitLabel("秒")]);
-  return { field, input: number.input };
+  appendFieldControls(field, fieldLabel, [number, createUnitLabel("秒")]);
+  return { field, input: number };
 }
 
 function createInlineSelectControl(label, select) {
@@ -312,6 +340,7 @@ module.exports = {
   createFieldLabel,
   createMinuteSecondField,
   createSecondField,
+  getNumericInputValue,
   setNumericInputValue,
   createInlineSelectControl,
   createPresetSelect,

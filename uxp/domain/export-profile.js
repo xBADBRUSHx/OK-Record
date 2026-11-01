@@ -57,13 +57,9 @@ function normalizeCrf(value) {
 }
 
 function getDurationParts(durationSeconds) {
-  const normalizedSeconds = Math.max(0, Math.round(Number(durationSeconds) * 1000) / 1000);
-  let minutes = Math.floor(normalizedSeconds / SECONDS_PER_MINUTE);
-  let seconds = Math.round((normalizedSeconds - (minutes * SECONDS_PER_MINUTE)) * 1000) / 1000;
-  if (seconds >= SECONDS_PER_MINUTE) {
-    minutes += 1;
-    seconds = 0;
-  }
+  const normalizedSeconds = Math.max(0, Number(durationSeconds));
+  const minutes = Math.floor(normalizedSeconds / SECONDS_PER_MINUTE);
+  const seconds = normalizedSeconds - (minutes * SECONDS_PER_MINUTE);
   return { minutes, seconds };
 }
 

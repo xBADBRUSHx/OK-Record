@@ -23,8 +23,8 @@ Run this checklist in Photoshop after loading or installing the release package.
 - [ ] Open and switch both native presets repeatedly by mouse and keyboard. Escape/outside click cancel normally; selecting an option updates the setting once, and programmatic restoration does not emit a change.
 - [ ] Check dropdown behavior at the panel edges, after scrolling/resizing and after hide/show. No plugin popup or global menu listener should exist.
 - [ ] Enter `0.1`, `0.909` and `0.000001` in the per-frame field, then move focus to a preset/button. The persistent text input retains precision through the existing numeric owner; invalid/out-of-range values follow existing validation. Repeat the duration minute/second and recording-delay fields.
-- [ ] Inspect numeric fields unfocused: transparent background, thin outline and right-aligned values. Click and Tab/Shift+Tab into every field: the same permanent native input appears with readable caret/selection and native editing alignment/focus feedback. Leaving the field restores the right-aligned readout. Disabled fields show a dim readout and cannot edit; re-enabling restores normal focus. No extra Tab stops or synthetic key handling should appear. Record the exact version and screenshot rather than treating source CSS checks as visual proof.
-- [ ] Verify controller recalculations/restores and invalid-value normalization refresh the readout, including duration/hold coupling, input precision and panel hide/show; no stale number or duplicated edit event should remain.
+- [ ] On supported Photoshop versions, click into every numeric input and type, select, delete, paste and enter fractional values. Verify Tab/Shift+Tab, visible caret/selection and native focus feedback. Inputs must remain visible before/during/after editing; disabled fields cannot edit and re-enabled fields accept edits. No passive readout or invisible editor is used. Record exact host version and result; mock tests do not prove physical editing.
+- [ ] Verify controller recalculations/restores and invalid-value normalization update the same native editor, including duration/hold coupling, input precision and panel hide/show; no duplicated edit event should remain.
 - [ ] Recording/export state disables and re-enables native fields correctly; presets/settings persist across the existing lifecycle.
 - [ ] Inspect normal and narrow widths: readable Chinese labels, native control text, automatic wrapping of the preset row, and scrollable content without overlapping actions.
 - [ ] Compare repeated panel clicks, menu open/close and numeric editing in the creator's actual Photoshop workflow. Automated source/package checks are not a performance result.
@@ -167,3 +167,40 @@ Remaining coverage: no macOS build/runtime environment; no claim of a diagnosed 
 ## v1.0.17 Release Scope - 2026-10-31
 
 The creator authorized publication of the compact panel and its update notification on 2026-10-31. The release includes the current native-control, numeric-readout and folding changes following public v1.0.9; intermediate 1.0.10-1.0.16 packages were local candidates. This authorization does not record a completed Photoshop/DPI interaction matrix: the current host cases above remain open. Build/package checks establish source and delivery consistency, not real-host rendering acceptance. No Photoshop installation is part of publication.
+
+
+## Numeric Editing Regression - 2026-11-01
+
+v1.0.17 was reported unable to edit numeric fields. The correction removes its opacity-controlled native editor and passive readout entirely, restoring one always-visible native text input in normal flow. Compact dimensions, folding, native presets, status indicators and timer Alt-click are preserved. Source/package checks do not establish that the reported host failure is resolved.
+
+- [ ] Install the local v1.0.18 candidate and physically click/type in all seven numeric fields, including `0.909`, `0.000001`, incomplete `2.` and clearing/replacing a value.
+- [ ] Confirm commit/normalization, disabled/re-enabled fields, folding and hide/show in the affected Photoshop version.
+
+
+### Pending Hold Edit Correction - 2026-11-01
+
+The first local 1.0.18 candidate also contained a second regression: a painting-timer idle transition rewrote an uncommitted per-frame hold. The revised local 1.0.19 candidate removes timing writes from generic control-state refreshes and synchronizes actual frame-count changes at their commit boundaries. Same-count restores and local timeline changes while exporting an external source leave draft text alone.
+
+The controller smoke regression failed before the correction (`2.` became `2`) and passes afterward for both `2.` and `2.5`, followed by a committed 2.5-second hold across five frames producing a 12.5-second duration. Recovery and external-source count cases are also covered by behavior tests. This is controller evidence, not a physical Photoshop editing result.
+
+- [ ] With five frames and painting timing enabled, enter a fractional hold without leaving the field; let painting timing idle and confirm the draft remains. Commit and check the duration.
+- [ ] Confirm newly captured/recovered frames update the hold preview, while an unchanged scan preserves a pending edit.
+
+
+## Compact Numeric Presentation Candidate - 2026-11-02
+
+The creator requested all numeric fields at 60 logical pixels, display at most two decimal places and preserve full calculation precision. Local 1.0.20 includes the prior always-visible input and idle-draft corrections. A per-input WeakMap keeps precise edit text distinct from the last native presentation; no display overlay, synthetic edit event, polling or new persisted settings are introduced. Focus reveals exact text, input does not format per keystroke, blur formats the same native editor, and all shell numeric reads use the precise getter.
+
+Controller tests cover native export receiving 4.545 seconds while the panel displays 4.55, both blur/change orders, exact settings persistence and unchanged reads, 59.999999-second boundaries and positive 0.000001 holds displayed as 0. Layout and event tests cannot prove native Photoshop rendering or selection behavior.
+
+- [ ] Check all seven numeric inputs are 60px at the affected Photoshop/DPI combination. Long focused values must remain editable through native text scrolling.
+- [ ] Enter 0.909, leave the field and verify display 0.91; refocus and verify the original text. Check click caret placement, Tab, selection, paste, Enter and both commit/blur sequences.
+- [ ] Without editing, focus/blur and export/save must preserve precise parameters, including tiny holds displayed as 0 and seconds rounded to 60.
+- [ ] Leave a partial decimal pending while painting timing idles, fold settings and disable/re-enable fields; confirm no input loss, extra activation or interaction slowdown.
+
+
+## v1.0.20 Release Scope - 2026-11-02
+
+The creator authorized another regression review followed by publication and update-feed push if no defects were found. Independent UI/event and controller/domain reviews plus the local regression checks found no additional confirmed regressions. Version 1.0.20 includes the always-visible native editor, pending-edit protection and uniform 60px/two-decimal presentation with full internal parameter precision; 1.0.18 and 1.0.19 remain superseded local candidates.
+
+The release build runs the full local gate for both Windows variants and checks archive, payload/source, guide and FFmpeg consistency. Publication authorization is separate from Photoshop acceptance: no Photoshop process is currently running for this task, so native focus/caret/keyboard/DPI/performance checks above remain open. This task does not install or replace the creator's Photoshop plugin. Existing video frame-rate quantization and FFmpeg argument serialization are unchanged.

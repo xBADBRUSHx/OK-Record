@@ -1,5 +1,27 @@
 # OK-Record Release Notes
 
+## OK-Record v1.0.20 - 2026-11-02
+
+### 中文
+
+Windows 测试版，支持 Photoshop 2023 24.4.0 或更高版本。
+
+- 修复数值输入框无法编辑的问题，恢复始终可见的原生输入框。
+- 所有数值输入框统一为 60px，未编辑时最多显示两位小数、不补零；编辑时显示原值。
+- 显示舍入不改变内部计算、导出参数或保存精度；修复时长拆分时提前舍入的问题。
+- 修复绘画计时空闲暂停等状态刷新覆盖每帧停留未提交输入的问题；帧数未变的恢复不再改写编辑内容，选用外部导出源时本地帧数变化不影响它的停留值。
+- 保留紧凑布局、原生按钮/下拉菜单、设置折叠、状态提示和计时 Alt 点击。
+
+### English
+
+Windows test release for Photoshop 2023 24.4.0 or newer.
+
+- Restore always-visible native numeric fields to fix inputs that could not be edited.
+- Set every numeric input to 60px. Unfocused values show at most two decimal places without trailing zeroes; editing reveals the original value.
+- Preserve full precision in calculations, export parameters and saved settings independently of display rounding; remove premature rounding when splitting duration fields.
+- Prevent painting-timer idle transitions and other status updates from overwriting pending Hold per Frame edits. Restoring an unchanged frame count preserves edits, and local frame-count changes do not overwrite timing for a selected external export source.
+- Keep the compact layout, native buttons and presets, collapsible settings, status indicators and timer Alt-click.
+
 ## OK-Record v1.0.17 - 2026-10-31
 
 ### 中文

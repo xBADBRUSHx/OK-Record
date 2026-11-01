@@ -15,6 +15,7 @@ const panelView = require("./panel-view");
 const {
   setButtonClassName,
   setControlDisabled,
+  getNumericInputValue,
   setNumericInputValue,
 } = require("./panel-dom");
 const {
@@ -641,7 +642,9 @@ async function startRecording() {
   try {
     const documentContext = assertSavedDocumentForRecording();
     if (recorderState.activeSession && !recordingContext.isSessionForRecordingContext(recorderState.activeSession, documentContext)) {
+      const previousExportFrameCount = getExportFrameCountForProfile();
       setRecorderState(createClearedRecordingTimelineStatePatch());
+      updateHoldSecondsForFrameCountChange(previousExportFrameCount);
     }
     await ensureDocumentChangeListener();
     const intervalMinutes = readIntervalMinutesFromPanel();
@@ -1610,6 +1613,7 @@ async function chooseProjectOutputDir() {
       await stopRecordingRuntimeSchedulers({ resetDocumentSignature: true });
     }
 
+    const previousExportFrameCount = getExportFrameCountForProfile();
     setRecorderState({
       frameOutputDir: manualBinding.frameOutputDir,
       frameOutputDocumentKey: manualBinding.frameOutputDocumentKey,
@@ -1631,6 +1635,7 @@ async function chooseProjectOutputDir() {
       skippedCaptureCount: 0,
       lastError: "",
     });
+    updateHoldSecondsForFrameCountChange(previousExportFrameCount);
     queuePersistPanelSettings();
     updateControlState();
     const directoryStatus = restoredAutomaticProjectOutputDir ?
@@ -2239,6 +2244,7 @@ async function captureFrame(options) {
     const result = await nativeBridge.writeFrame(capture.metadata, capture.arrayBuffer);
     captureDiagnostics.nativeWriteMs = elapsedMsSince(nativeWriteStartedAtMs);
 
+    const previousExportFrameCount = getExportFrameCountForProfile();
     session.frameCount = result.frameCount;
     session.lastCaptureAt = result.lastCaptureAt;
     session.sessionPath = result.sessionPath;
@@ -2269,6 +2275,7 @@ async function captureFrame(options) {
       documentDirty: recorderScheduler.didDocumentChangeDuringCapture(captureStartedAtChangeGeneration, documentChangeGeneration),
       lastError: "",
     });
+    updateHoldSecondsForFrameCountChange(previousExportFrameCount);
     updateControlState();
 
     setStatus(buildFrameCaptureSuccessStatus({
@@ -2333,7 +2340,9 @@ async function restoreRecorderState() {
 
     const documentContext = createCurrentRecordingContext();
     if (!documentContext.ok) {
+      const previousExportFrameCount = getExportFrameCountForProfile();
       setRecorderState(createClearedRecordingTimelineStatePatch({ state: RECORDER_STATES.idle }));
+      updateHoldSecondsForFrameCountChange(previousExportFrameCount);
       updateControlState();
       setStatus(formatRecorderStatus("就绪"));
       return null;
@@ -2348,9 +2357,11 @@ async function restoreRecorderState() {
     }
 
     if (!scan.restored) {
+      const previousExportFrameCount = getExportFrameCountForProfile();
       setRecorderState(createClearedRecordingTimelineStatePatch({
         state: RECORDER_STATES.idle,
       }));
+      updateHoldSecondsForFrameCountChange(previousExportFrameCount);
       updateControlState();
       setStatus(formatRecorderStatus("就绪"));
       return scan;
@@ -2390,6 +2401,7 @@ async function restoreRecorderState() {
       inconsistentMetadataPath: activeSessionScan.inconsistentMetadataPath || "",
     }, documentContext);
 
+    const previousExportFrameCount = getExportFrameCountForProfile();
     setRecorderState({
       state: RECORDER_STATES.idle,
       activeSession: session,
@@ -2403,6 +2415,7 @@ async function restoreRecorderState() {
       skippedCaptureCount: 0,
       lastError: "",
     });
+    updateHoldSecondsForFrameCountChange(previousExportFrameCount);
     updateControlState();
     setStatus(formatRecorderStatus("已从完成帧恢复录制时间线"));
     console.log("[OK-Record] recovered session:", scan);
@@ -2572,17 +2585,19 @@ async function restoreExportSourceState() {
     if (!scan || Number(scan.frameCount) <= 0) {
       throw new Error("保存的导出源没有可导出的完整帧");
     }
+    const previousExportFrameCount = getExportFrameCountForProfile();
     setRecorderState({
       ...createExportSourceStatePatch(source),
       lastError: "",
     });
-    updateHoldSecondsInput(recorderState.exportDurationSeconds);
+    updateHoldSecondsForFrameCountChange(previousExportFrameCount);
     updateControlState();
     return scan;
   } catch (error) {
     if (disposed || isRecorderBusy()) {
       return null;
     }
+    const previousExportFrameCount = getExportFrameCountForProfile();
     setRecorderState({
       exportSourceKind: "",
       exportSourceOutputDir: "",
@@ -2593,6 +2608,7 @@ async function restoreExportSourceState() {
       exportSourceAspectRatioGroupsJson: "",
       lastError: `导出源恢复失败：${formatError(error)}`,
     });
+    updateHoldSecondsForFrameCountChange(previousExportFrameCount);
     updateControlState();
     console.log("[OK-Record] export source restore failed:", error);
     showExportNotice("导出源无法使用", [formatError(error), "可点击“使用当前录制时间线”切回当前文档"], "error");
@@ -2949,7 +2965,7 @@ function getRecordingFinalStateAfterCapture() {
 
 function readIntervalMinutesFromPanel() {
   const currentSeconds = getIntervalTotalSeconds(recorderState.intervalMinutes);
-  const rawValue = intervalSecondsInputNode ? intervalSecondsInputNode.value : String(currentSeconds);
+  const rawValue = intervalSecondsInputNode ? getNumericInputValue(intervalSecondsInputNode) : String(currentSeconds);
   const value = Number(rawValue);
   if (!Number.isFinite(value)) {
     if (intervalSecondsInputNode) {
@@ -3022,9 +3038,12 @@ function readExportDurationSecondsFromPanel() {
     exportDurationSecondsInputNode,
     currentParts.seconds,
     0,
-    SECONDS_PER_MINUTE - 0.001,
+    SECONDS_PER_MINUTE,
     "视频时长（秒）",
   );
+  if (seconds >= SECONDS_PER_MINUTE) {
+    throw new Error(`视频时长（秒）必须小于 ${SECONDS_PER_MINUTE}`);
+  }
   const durationSeconds = (minutes * SECONDS_PER_MINUTE) + seconds;
   if (durationSeconds < MIN_EXPORT_DURATION_SECONDS || durationSeconds > MAX_EXPORT_DURATION_SECONDS) {
     throw new Error(`视频时长必须在 ${formatIntervalSeconds(MIN_EXPORT_DURATION_SECONDS)} 到 ${formatIntervalSeconds(MAX_EXPORT_DURATION_SECONDS)} 之间`);
@@ -3124,7 +3143,7 @@ function readFrameCaptureTargetWidthFromPanel() {
 }
 
 function readBoundedNumber(inputNode, fallbackValue, minValue, maxValue, label) {
-  const rawValue = inputNode ? inputNode.value : String(fallbackValue);
+  const rawValue = inputNode ? getNumericInputValue(inputNode) : String(fallbackValue);
   const value = Number(rawValue);
   if (!Number.isFinite(value) || value < minValue || value > maxValue) {
     throw new Error(`${label}必须在 ${minValue} 到 ${maxValue} 之间`);
@@ -3170,7 +3189,7 @@ function updateExportDurationInputs(durationSeconds) {
     setNumericInputValue(exportDurationMinutesInputNode, durationParts.minutes);
   }
   if (exportDurationSecondsInputNode) {
-    setNumericInputValue(exportDurationSecondsInputNode, formatNumberValue(durationParts.seconds));
+    setNumericInputValue(exportDurationSecondsInputNode, durationParts.seconds);
   }
 }
 
@@ -3185,12 +3204,18 @@ function updateHoldSecondsInput(durationSeconds) {
 
   const frameCount = getExportFrameCountForProfile();
   if (frameCount <= 0 || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
-    setNumericInputValue(exportHoldSecondsInputNode, formatSecondsValue(recorderState.exportHoldSeconds || DEFAULT_EXPORT_HOLD_SECONDS));
+    setNumericInputValue(exportHoldSecondsInputNode, recorderState.exportHoldSeconds || DEFAULT_EXPORT_HOLD_SECONDS);
     return;
   }
-  setNumericInputValue(exportHoldSecondsInputNode, formatSecondsValue(
+  setNumericInputValue(exportHoldSecondsInputNode,
     exportProfileModel.calculateExportTiming(durationSeconds, frameCount, outputFps).sourceHoldSeconds,
-  ));
+  );
+}
+
+function updateHoldSecondsForFrameCountChange(previousFrameCount) {
+  if (getExportFrameCountForProfile() !== previousFrameCount) {
+    updateHoldSecondsInput(recorderState.exportDurationSeconds);
+  }
 }
 
 function updateIntervalInputs() {
@@ -3201,10 +3226,10 @@ function updateIntervalInputs() {
 
 function updateIdleCaptureInputs() {
   if (idleCaptureDelaySecondsInputNode) {
-    setNumericInputValue(idleCaptureDelaySecondsInputNode, formatNumberValue(recorderState.idleCaptureDelaySeconds));
+    setNumericInputValue(idleCaptureDelaySecondsInputNode, recorderState.idleCaptureDelaySeconds);
   }
   if (idleCaptureMaxWaitSecondsInputNode) {
-    setNumericInputValue(idleCaptureMaxWaitSecondsInputNode, formatNumberValue(recorderState.idleCaptureMaxWaitSeconds));
+    setNumericInputValue(idleCaptureMaxWaitSecondsInputNode, recorderState.idleCaptureMaxWaitSeconds);
   }
 }
 
@@ -3458,7 +3483,7 @@ function getPaintingTimerElapsedSeconds() {
 
 function updatePaintingTimerInputs() {
   if (paintingTimerSecondsInputNode) {
-    setNumericInputValue(paintingTimerSecondsInputNode, formatNumberValue(paintingTimerState.idleTimeoutSeconds));
+    setNumericInputValue(paintingTimerSecondsInputNode, paintingTimerState.idleTimeoutSeconds);
   }
 }
 
@@ -4358,9 +4383,9 @@ function renderPanel() {
     styles: PANEL_STYLES,
     state: {
       intervalSeconds: getIntervalTotalSeconds(recorderState.intervalMinutes),
-      idleCaptureDelaySeconds: formatNumberValue(recorderState.idleCaptureDelaySeconds),
-      idleCaptureMaxWaitSeconds: formatNumberValue(recorderState.idleCaptureMaxWaitSeconds),
-      paintingTimerIdleTimeoutSeconds: formatNumberValue(paintingTimerState.idleTimeoutSeconds),
+      idleCaptureDelaySeconds: recorderState.idleCaptureDelaySeconds,
+      idleCaptureMaxWaitSeconds: recorderState.idleCaptureMaxWaitSeconds,
+      paintingTimerIdleTimeoutSeconds: paintingTimerState.idleTimeoutSeconds,
       exportHoldSeconds: recorderState.exportHoldSeconds,
       exportDurationParts: exportProfileModel.getDurationParts(recorderState.exportDurationSeconds),
       frameQualityPresetId: getFrameQualityPresetById(recorderState.frameQualityPreset) ?
@@ -4502,7 +4527,7 @@ function updateControlState() {
   const recordingWriteActive = recordingLoopActive ||
     recordingPauseRequested ||
     recorderState.state === RECORDER_STATES.recording;
-  updateHoldSecondsInput(recorderState.exportDurationSeconds);
+  // Status-only refreshes must not overwrite an uncommitted numeric edit.
   updatePaintingTimerStatus();
   if (intervalSecondsInputNode) {
     intervalSecondsInputNode.disabled = recordingLoopActive || busy;

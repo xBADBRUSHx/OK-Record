@@ -51,8 +51,6 @@ function testFieldHelpers() {
   assert.strictEqual(secondField.input.min, "1");
   assert.strictEqual(secondField.input.max, "3600");
   assert.strictEqual(secondField.input.getAttribute("aria-label"), "采样间隔");
-  assert(!hasClass(secondField.input.parentNode, "ok-record-short-number"),
-    "standalone second fields must retain room for fractional values");
   assert.strictEqual(textOf(secondField.field.querySelector(".ok-record-unit-label")), "秒");
 
   const durationField = panelDom.createMinuteSecondField({
@@ -65,9 +63,9 @@ function testFieldHelpers() {
   assert.strictEqual(textOf(durationField.field.querySelector(".ok-record-field-label")), "视频时长");
   assert.strictEqual(durationField.minutesInput.value, "2");
   assert.strictEqual(durationField.secondsInput.value, "3.5");
-  assert(hasClass(durationField.minutesInput.parentNode, "ok-record-short-number"));
-  assert(hasClass(durationField.secondsInput.parentNode, "ok-record-duration-second"),
-    "duration seconds need more room than integer minutes");
+  assert.strictEqual(durationField.minutesInput.className, secondField.input.className);
+  assert.strictEqual(durationField.secondsInput.className, secondField.input.className,
+    "all numeric inputs must use the same compact style");
   assert.deepStrictEqual(durationField.field.querySelectorAll(".ok-record-unit-label").map(textOf), ["分", "秒"]);
 }
 
@@ -147,7 +145,6 @@ function testCollapsibleGroupPreservesControls() {
 
   field.input.value = "0.000001";
   field.input.dispatchEvent(new MockEvent("change"));
-  const display = field.input.parentNode.querySelector(".ok-record-number-display");
   for (const key of ["Enter", " "]) {
     toggle.dispatchEvent(new MockEvent("keydown", { key }));
   }
@@ -162,9 +159,9 @@ function testCollapsibleGroupPreservesControls() {
     assert.strictEqual(group.querySelector(".ok-record-group-body"), body);
     assert.deepStrictEqual(body.children, [field.field], "folding must hide existing controls instead of replacing them");
     assert.strictEqual(group.querySelector("input"), field.input);
-    assert.strictEqual(field.input.value, "0.000001", "folding must preserve fractional user input");
-    assert.strictEqual(field.input.parentNode.querySelector(".ok-record-number-display"), display);
-    assert.strictEqual(display.textContent, "0.000001");
+    assert.strictEqual(field.input.value, "0", "folding must preserve the compact numeric presentation");
+    assert.strictEqual(panelDom.getNumericInputValue(field.input), "0.000001",
+      "folding must preserve the full numeric value behind its rounded presentation");
   }
   assert.deepStrictEqual(expandedChanges, [true, false, true], "each native click must report one state change");
   assert.strictEqual(valueChanges, 1, "folding must not synthesize numeric change events");
@@ -241,43 +238,140 @@ function testNativeNumericInput() {
   const values = [];
   const field = panelDom.createSecondField({
     label: "每帧停留", value: 0.909, min: 0.000001, max: 3600, step: 0.001,
-    onInput: (event) => values.push(["input", event.target.value]),
-    onChange: (event) => values.push(["change", event.target.value]),
+    onInput: (event) => values.push(["input", panelDom.getNumericInputValue(event.target)]),
+    onChange: (event) => values.push(["change", panelDom.getNumericInputValue(event.target)]),
   });
   document.body.appendChild(field.field);
   const input = field.input;
   assert.strictEqual(input.tagName, "INPUT");
   assert.strictEqual(input.type, "text");
   assert.strictEqual(input.getAttribute("inputmode"), "decimal");
-  assert.strictEqual(input.value, "0.909");
+  assert.strictEqual(input.value, "0.91");
+  assert.strictEqual(panelDom.getNumericInputValue(input), "0.909",
+    "reading an unfocused field must retain more precision than its presentation");
   const control = input.parentNode;
-  const display = control.querySelector(".ok-record-number-display");
-  assert.strictEqual(display.textContent, "0.909");
-  assert.strictEqual(display.getAttribute("aria-hidden"), "true");
+  assert.strictEqual(control.querySelector(".ok-record-number-display"), null,
+    "native editing must not depend on a second readout covering an invisible input");
+  input.dispatchEvent(new MockEvent("focus"));
+  assert.strictEqual(input.value, "0.909", "native focus must restore the full edit text");
+  assert.deepStrictEqual(values, [], "focus must not synthesize a user edit");
   input.value = "0.000001";
   input.dispatchEvent(new MockEvent("input"));
   input.dispatchEvent(new MockEvent("change"));
   assert.deepStrictEqual(values, [["input", "0.000001"], ["change", "0.000001"]],
     "fractional text must reach the existing numeric validation without widget rounding");
-  assert.strictEqual(display.textContent, "0.000001", "native edits must update the passive readout");
-  panelDom.setNumericInputValue(input, "2.");
-  assert.strictEqual(input.value, "2.", "programmatic synchronization must preserve fractional edit text");
-  assert.strictEqual(display.textContent, "2.");
-  panelDom.setNumericInputValue(input, "2.5");
-  assert.strictEqual(display.textContent, "2.5", "controller recalculations must also update the readout");
-  assert.strictEqual(values.length, 2, "controller writes must not dispatch synthetic user edit events");
-  input.dispatchEvent(new MockEvent("focus"));
+  assert.strictEqual(input.value, "0.000001", "editing must not round fractional text");
   input.dispatchEvent(new MockEvent("blur"));
+  assert.strictEqual(input.value, "0");
+  assert.strictEqual(panelDom.getNumericInputValue(input), "0.000001",
+    "displaying a small positive value as zero must not change its value or validation");
+  panelDom.setNumericInputValue(input, "2.");
+  assert.strictEqual(input.value, "2", "unfocused controller writes must use the compact presentation");
+  assert.strictEqual(panelDom.getNumericInputValue(input), "2.");
+  input.dispatchEvent(new MockEvent("focus"));
+  assert.strictEqual(input.value, "2.", "focus must restore the controller's original text");
+  input.dispatchEvent(new MockEvent("input"));
+  assert.strictEqual(input.value, "2.", "typing a decimal point must leave the draft intact");
+  input.value = "2.5";
+  input.dispatchEvent(new MockEvent("input"));
+  assert.strictEqual(input.value, "2.5");
+  assert.strictEqual(panelDom.getNumericInputValue(input), "2.5");
+  panelDom.setNumericInputValue(input, "2.5");
+  assert.strictEqual(input.value, "2.5", "controller recalculations must update the native editor");
+  input.dispatchEvent(new MockEvent("blur"));
+  assert.deepStrictEqual(values, [
+    ["input", "0.000001"], ["change", "0.000001"], ["input", "2."], ["input", "2.5"],
+  ], "controller writes, focus and blur must not dispatch synthetic user edit events");
   assert.strictEqual(input.parentNode, control);
-  assert.strictEqual(control.querySelector(".ok-record-number-display"), display);
-  assert.deepStrictEqual(control.children, [input, display], "focus changes must reuse both native editor and readout");
+  assert.strictEqual(control.querySelector("input"), input, "focus changes must reuse the native editor");
   assert.strictEqual(document.querySelectorAll("input").length, 1,
     "editing must reuse the persistent native input");
-  assert.deepStrictEqual(Array.from(input.eventListeners.keys()), ["input", "change"]);
+  assert.deepStrictEqual(Array.from(input.eventListeners.keys()).sort(), ["blur", "change", "focus", "input"]);
+  for (const listeners of input.eventListeners.values()) {
+    assert.strictEqual(listeners.length, 1, "each native numeric event must have one owner");
+  }
   panelDom.setControlDisabled(input, true);
   assert.strictEqual(input.disabled, true);
   panelDom.setControlDisabled(input, false);
   assert.strictEqual(input.disabled, false);
+}
+
+function testNumericPresentationPreservesPrecision() {
+  installMockDom();
+  for (const [value, presentation] of [
+    [0.909, "0.91"], [1 / 3, "0.33"], [0.000001, "0"], [2.5, "2.5"], [59.999, "60"],
+  ]) {
+    const { input } = panelDom.createSecondField({
+      label: "数值", value, min: 0.000001, max: 3600, step: 0.001,
+    });
+    const precise = String(value);
+    assert.strictEqual(input.value, presentation);
+    assert.strictEqual(panelDom.getNumericInputValue(input), precise,
+      "an untouched field must expose its full precision to the controller");
+    input.dispatchEvent(new MockEvent("focus"));
+    assert.strictEqual(input.value, precise);
+    input.dispatchEvent(new MockEvent("blur"));
+    assert.strictEqual(input.value, presentation);
+    assert.strictEqual(panelDom.getNumericInputValue(input), precise);
+    panelDom.setNumericInputValue(input, 1 / 3);
+    assert.strictEqual(input.value, "0.33");
+    assert.strictEqual(panelDom.getNumericInputValue(input), String(1 / 3));
+    input.value = "0.777777";
+    assert.strictEqual(panelDom.getNumericInputValue(input), "0.777777",
+      "a direct native value update must be accepted even without an input event");
+    input.dispatchEvent(new MockEvent("focus"));
+    assert.strictEqual(input.value, "0.777777");
+  }
+}
+
+function testNumericCommitEventOrders() {
+  installMockDom();
+  for (const eventOrder of [["change", "blur"], ["blur", "change"]]) {
+    const edits = [];
+    const { input } = panelDom.createSecondField({
+      label: "每帧停留", value: 1 / 3, min: 0.000001, max: 3600, step: 0.001,
+      onInput: (event) => edits.push(["input", panelDom.getNumericInputValue(event.target)]),
+      onChange: (event) => edits.push(["change", panelDom.getNumericInputValue(event.target)]),
+    });
+    input.dispatchEvent(new MockEvent("focus"));
+    input.value = "0.909";
+    input.dispatchEvent(new MockEvent("input"));
+    for (const type of eventOrder) {
+      input.dispatchEvent(new MockEvent(type));
+    }
+    assert.deepStrictEqual(edits, [["input", "0.909"], ["change", "0.909"]],
+      `${eventOrder.join(" then ")} must commit the original text once`);
+    assert.strictEqual(input.value, "0.91");
+    assert.strictEqual(panelDom.getNumericInputValue(input), "0.909");
+    input.dispatchEvent(new MockEvent("focus"));
+    assert.strictEqual(input.value, "0.909", "a committed field must recover its precision on the next edit");
+  }
+}
+
+function testNumericControllerCorrectionWins() {
+  installMockDom();
+  for (const eventOrder of [["change", "blur"], ["blur", "change"]]) {
+    const edits = [];
+    const { input } = panelDom.createSecondField({
+      label: "数值", value: 2, min: 1.234567, max: 3600, step: 0.001,
+      onInput: (event) => edits.push(["input", panelDom.getNumericInputValue(event.target)]),
+      onChange: (event) => {
+        const value = panelDom.getNumericInputValue(event.target);
+        edits.push(["change", value]);
+        panelDom.setNumericInputValue(event.target, Math.max(Number(event.target.min), Number(value)));
+      },
+    });
+    input.dispatchEvent(new MockEvent("focus"));
+    input.value = "0.123456";
+    input.dispatchEvent(new MockEvent("input"));
+    for (const type of eventOrder) {
+      input.dispatchEvent(new MockEvent(type));
+    }
+    assert.deepStrictEqual(edits, [["input", "0.123456"], ["change", "0.123456"]]);
+    assert.strictEqual(input.value, "1.23", "presentation must use the controller's corrected value");
+    assert.strictEqual(panelDom.getNumericInputValue(input), "1.234567",
+      "commit handling must not restore a stale draft over a controller correction");
+  }
 }
 
 testStructuralHelpers();
@@ -286,4 +380,7 @@ testSelectAndGroupHelpers();
 testCollapsibleGroupPreservesControls();
 testButtonHelpers();
 testNativeNumericInput();
+testNumericPresentationPreservesPrecision();
+testNumericCommitEventOrders();
+testNumericControllerCorrectionWins();
 console.log("panel-dom tests passed");

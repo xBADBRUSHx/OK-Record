@@ -406,7 +406,7 @@ function createExportGroup({ refs, state, ranges, presets, buttonStates, handler
     label: "视频时长",
     parts: state.exportDurationParts,
     minuteMax: Math.floor(ranges.maxExportDurationSeconds / ranges.secondsPerMinute),
-    secondMax: ranges.secondsPerMinute - 0.001,
+    secondMax: ranges.secondsPerMinute,
     secondStep: 0.1,
     onInput: handlers.onExportProfileChange,
     onChange: handlers.onExportProfileChange,

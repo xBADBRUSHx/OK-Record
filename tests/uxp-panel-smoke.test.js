@@ -7,6 +7,7 @@ const repoRoot = path.resolve(__dirname, "..");
 const sourcePath = path.join(repoRoot, "uxp", "main.js");
 const source = fs.readFileSync(sourcePath, "utf8");
 const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, "shared", "recorder-contract.json"), "utf8"));
+const { getNumericInputValue } = require("../uxp/panel-dom");
 
 function assertStatusIndicator(button, expected) {
   const icon = button.querySelector(".ok-record-status-icon");
@@ -306,6 +307,7 @@ async function run() {
   let sequenceScanOverride = null;
   let sequenceScanFailure = null;
   const captureFailureRecords = [];
+  const panelSettingsWrites = [];
   let failStepWrite = false;
   let failExportSession = false;
   let exportProgress = { schema: "ok-record.export-task-progress.v1", phase: "idle", elapsedSeconds: 0, progressPercent: 0 };
@@ -344,7 +346,10 @@ async function run() {
         async read() {
           return "";
         },
-        async write(content) { if (name === "capture-failure.json") captureFailureRecords.push(JSON.parse(content)); },
+        async write(content) {
+          if (name === "capture-failure.json") captureFailureRecords.push(JSON.parse(content));
+          if (name === "panel-settings.json") panelSettingsWrites.push(JSON.parse(content));
+        },
       };
     },
   };
@@ -947,8 +952,6 @@ async function run() {
   numberInputs[0].value = "0";
   numberInputs[0].dispatchEvent(new MockEvent("change"));
   assert.strictEqual(numberInputs[0].value, "1", "zero sampling interval must clamp back to the 1 second minimum");
-  assert.strictEqual(numberInputs[0].parentNode.querySelector(".ok-record-number-display").textContent, "1",
-    "numeric validation must refresh the right-aligned readout with the clamped value");
   numberInputs[1].value = "0.1";
 
   const savedDocumentPath = photoshopMock.app.activeDocument.path;
@@ -1250,22 +1253,54 @@ async function run() {
   timers.length = 0;
   await waitForCondition(() => exportButton.disabled === false, "export button must re-enable after recording pauses");
   const holdBeforeFractionalEdit = numberInputs[4].value;
-  numberInputs[4].value = "2.";
-  numberInputs[4].dispatchEvent(new MockEvent("input"));
-  assert.strictEqual(numberInputs[4].value, "2.", "typing a decimal point must not rewrite the in-progress per-frame hold");
-  numberInputs[4].value = "2.5";
-  numberInputs[4].dispatchEvent(new MockEvent("input"));
+  assert.strictEqual(holdBeforeFractionalEdit, "2", "new recording frames must refresh the derived hold time");
+  const durationBeforeFractionalEdit = sandbox.readExportDurationSecondsFromPanel();
+  for (const draft of ["2.", "2.5"]) {
+    numberInputs[4].value = draft;
+    numberInputs[4].dispatchEvent(new MockEvent("input"));
+    const now = Date.now();
+    sandbox.setPaintingTimerState({
+      ...initialTimerState,
+      enabled: true,
+      active: true,
+      activeStartedAtMs: now - 1000,
+      idleDeadlineAtMs: now,
+      idleDeadlineAt: new Date(now).toISOString(),
+    });
+    sandbox.schedulePaintingTimerIdleTimeout();
+    const idleTimeout = timers.pop();
+    assert(idleTimeout, "an active painting timer must schedule its idle transition");
+    idleTimeout();
+    assertStatusIndicator(paintingTimerButton, "idle");
+    assert.strictEqual(numberInputs[4].disabled, false, "timer idling must keep the paused timeline editable");
+    assert.strictEqual(numberInputs[4].value, draft, "timer status updates must preserve uncommitted fractional text");
+    assert.strictEqual(sandbox.readExportDurationSecondsFromPanel(), durationBeforeFractionalEdit,
+      "a draft hold value must not commit the export duration");
+  }
+  sandbox.setPaintingTimerState(initialTimerState);
+  sandbox.updateControlState();
+  assert.strictEqual(numberInputs[4].value, "2.5", "unrelated control refreshes must preserve the pending edit");
   numberInputs[4].dispatchEvent(new MockEvent("change"));
   assert.strictEqual(numberInputs[4].value, "2.5", "native change must validate and preserve the committed fractional hold");
   assert.strictEqual(sandbox.readExportDurationSecondsFromPanel(), 12.5,
     "committing a 2.5-second hold across five frames must update the export duration");
-  numberInputs[4].value = holdBeforeFractionalEdit;
+  numberInputs[4].dispatchEvent(new MockEvent("focus"));
+  numberInputs[4].value = "0.909";
+  numberInputs[4].dispatchEvent(new MockEvent("input"));
   numberInputs[4].dispatchEvent(new MockEvent("change"));
+  numberInputs[4].dispatchEvent(new MockEvent("blur"));
+  assert.strictEqual(numberInputs[4].value, "0.91", "committed hold display must use at most two decimal places");
+  assert.strictEqual(getNumericInputValue(numberInputs[4]), "0.909");
+  assert.strictEqual(sandbox.readExportDurationSecondsFromPanel(), 5 * 0.909,
+    "the rounded duration display must retain the exact hold-to-duration calculation");
   assert((exportButton.eventListeners.get("click") || []).length > 0, "export button must retain its click listener");
   const alertCountBeforeExportSuccess = alertMessages.length;
   exportButton.dispatchEvent(new MockEvent("click"));
   await runNextTimer("export success must wait for the render-delay timer");
   await waitForCondition(() => addonCalls.exportSession + addonCalls.exportSequence === 1, "export button must call a native exporter");
+  const firstExportRequest = addonCalls.sessionExports[0] || addonCalls.sequenceExports[0];
+  assert.strictEqual(firstExportRequest.targetDurationSeconds, 5 * 0.909,
+    "native export must receive the exact duration without focusing the rounded input");
   assert.strictEqual(alertMessages.length, alertCountBeforeExportSuccess, "export success must use the compact dialog instead of a blocking alert");
   assert(document.querySelector(".ok-record-export-success-dialog"), "export success must show the compact dialog");
   assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "导出完成");
@@ -1273,6 +1308,8 @@ async function run() {
   document.querySelector(".ok-record-export-success-ok").dispatchEvent(new MockEvent("click"));
   await flushMicrotasks();
 
+  numberInputs[4].value = holdBeforeFractionalEdit;
+  numberInputs[4].dispatchEvent(new MockEvent("change"));
   failExportSession = true;
   exportButton.dispatchEvent(new MockEvent("click"));
   await runNextTimer("export failure must wait for the render-delay timer");
@@ -1612,6 +1649,81 @@ async function run() {
   await flushMicrotasks();
   assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "导出源无法使用");
   assert(document.querySelector(".ok-record-export-notice-body").value.includes("保存的导出源没有可导出的完整帧"), "source restore details must remain copyable after a successful timeline restore");
+
+  const restoredHoldInput = document.querySelectorAll(".ok-record-number-input")[4];
+  const recordingContext = sandbox.requireCurrentRecordingContext();
+  const recoveredMetadata = JSON.stringify({
+    schema: contract.frame.schema,
+    capturedAt: new Date().toISOString(), width: 2, height: 2, components: 4,
+    componentSize: 8, pixelFormat: "RGBA", frameStorageFormat: "jpeg", frameExtension: ".jpg",
+  });
+  sandbox.setRecorderState({
+    state: "Idle", activeSession: null, frameCount: 0,
+    exportSourceDir: "", exportSourceFrameCount: 0, exportDurationSeconds: 10,
+  });
+  sandbox.updateExportDurationInputs(10);
+  scanOverride = {
+    restored: true,
+    activeSession: {
+      sessionId: "Timeline", frameCount: 3, sessionPath: recordingContext.recordingsRootDir,
+      lastFrameMetadataJson: recoveredMetadata,
+    },
+  };
+  await sandbox.restoreRecorderState();
+  assert.strictEqual(restoredHoldInput.value, "3.33",
+    "recovering frames must refresh the derived hold time");
+  assert.strictEqual(Number(getNumericInputValue(restoredHoldInput)), 10 / 3);
+  restoredHoldInput.value = "0.909";
+  restoredHoldInput.dispatchEvent(new MockEvent("input"));
+  await sandbox.restoreRecorderState();
+  assert.strictEqual(restoredHoldInput.value, "0.909", "recovering the same frame count must preserve an uncommitted edit");
+
+  sandbox.setRecorderState({
+    exportSourceDir: path.join(repoRoot, "tests", "out", "ordinary-images"),
+    exportSourceKind: "directory", exportSourceFrameCount: 2,
+  });
+  sequenceScanOverride = { frameCount: 2, lastFramePath: path.join(repoRoot, "tests", "out", "ordinary-images", "frame_2.png") };
+  await sandbox.restoreExportSourceState();
+  assert.strictEqual(restoredHoldInput.value, "0.909", "restoring an unchanged external source must preserve an uncommitted edit");
+  scanOverride.activeSession.frameCount = 4;
+  await sandbox.restoreRecorderState();
+  assert.strictEqual(restoredHoldInput.value, "0.909", "local timeline changes must not rewrite the selected external source's hold time");
+  sequenceScanOverride.frameCount = 4;
+  await sandbox.restoreExportSourceState();
+  assert.strictEqual(restoredHoldInput.value, "2.5", "a changed external source count must refresh the hold time");
+  scanOverride = null;
+  sequenceScanOverride = null;
+
+  const durationSecondsInput = document.querySelectorAll(".ok-record-number-input")[6];
+  for (const durationSeconds of [10 / 3, 59.999999, 3599.999999, 3600]) {
+    sandbox.setRecorderState({
+      state: "Idle", lastError: "", exportSourceDir: path.join(repoRoot, "tests", "out", "ordinary-images"),
+      exportSourceKind: "directory", exportSourceFrameCount: 1000, exportDurationSeconds: durationSeconds,
+    });
+    sandbox.updateExportDurationInputs(durationSeconds);
+    sandbox.updateHoldSecondsInput(durationSeconds);
+    assert.strictEqual(sandbox.readExportProfileFromPanel().durationSeconds, durationSeconds,
+      "unfocused profile reads must ignore the two-decimal presentation");
+    durationSecondsInput.dispatchEvent(new MockEvent("focus"));
+    durationSecondsInput.dispatchEvent(new MockEvent("blur"));
+    durationSecondsInput.dispatchEvent(new MockEvent("change"));
+    assert.strictEqual(sandbox.readExportDurationSecondsFromPanel(), durationSeconds,
+      "focus/blur/change without editing must preserve the duration, including seconds displayed as 60");
+    await waitForCondition(() => panelSettingsWrites.some((saved) => saved.settings.exportDurationSeconds === durationSeconds),
+      "settings persistence must keep the exact duration rather than its rounded display");
+  }
+  sandbox.setRecorderState({ exportSourceFrameCount: 1000000, exportDurationSeconds: 1 });
+  sandbox.updateExportDurationInputs(1);
+  sandbox.updateHoldSecondsInput(1);
+  assert.strictEqual(restoredHoldInput.value, "0", "very small holds may round to zero only in presentation");
+  assert.strictEqual(Number(getNumericInputValue(restoredHoldInput)), 0.000001);
+  restoredHoldInput.dispatchEvent(new MockEvent("focus"));
+  assert.strictEqual(restoredHoldInput.value, "0.000001", "native editing must reveal the exact small hold");
+  restoredHoldInput.dispatchEvent(new MockEvent("blur"));
+  restoredHoldInput.dispatchEvent(new MockEvent("change"));
+  assert.strictEqual(sandbox.readExportProfileFromPanel().sourceHoldSeconds, 0.000001,
+    "a rounded-zero display must not become an invalid zero hold");
+
   sandbox.setRecorderState({
     state: "Idle", lastError: "", exportSourceDir: path.join(repoRoot, "tests", "out", "ordinary-images"),
     exportSourceKind: "directory", exportSourceFrameCount: 2,

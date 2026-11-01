@@ -1,9 +1,9 @@
 {
   "schema": "ok-record.update-manifest.v1",
-  "version": "1.0.17",
-  "releaseDate": "2026-10-31",
-  "releasePageUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.17",
-  "downloadUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/download/v1.0.17/OK-Record_with-ffmpeg.ccx",
+  "version": "1.0.20",
+  "releaseDate": "2026-11-02",
+  "releasePageUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.20",
+  "downloadUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/download/v1.0.20/OK-Record_with-ffmpeg.ccx",
   "netdiskUrl": "",
-  "summary": "v1.0.17 提供更紧凑的面板布局，设置分组可折叠，减少绘画时遮挡；统一原生按钮与下拉菜单，保留计时、录制和采样状态提示及 Alt 点击；改善小数输入和数值显示同步。"
+  "summary": "v1.0.20 修复数值输入框无法编辑和状态刷新覆盖未提交输入的问题；数值框统一为 60px，未编辑时最多显示两位小数，内部计算、导出和保存仍保留完整精度。"
 }

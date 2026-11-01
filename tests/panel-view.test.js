@@ -3,6 +3,7 @@ const path = require("path");
 
 const repoRoot = path.resolve(__dirname, "..");
 const panelView = require(path.join(repoRoot, "uxp", "panel-view.js"));
+const { getNumericInputValue } = require("../uxp/panel-dom");
 const { MockDocument, MockEvent, hasClass, textOf } = require("./helpers/mock-dom");
 
 function makeHandlers(overrides = {}) {
@@ -396,8 +397,8 @@ function testNativeControlsOnRemount() {
           "folding must preserve each existing native field"));
       }
       assert.strictEqual(refs.frameQualityPresetSelectNode.value, "high");
-      assert.strictEqual(refs.exportHoldSecondsInputNode.value, "0.909");
-      assert.strictEqual(refs.exportHoldSecondsInputNode.parentNode.querySelector(".ok-record-number-display").textContent, "0.909");
+      assert.strictEqual(refs.exportHoldSecondsInputNode.value, "0.91");
+      assert.strictEqual(getNumericInputValue(refs.exportHoldSecondsInputNode), "0.909");
     }
   }
   assert.deepStrictEqual(changes, [["quality", "high"], ["hold", "0.909"]],
@@ -411,7 +412,8 @@ function testNativeControlsOnRemount() {
   assert.notStrictEqual(nextRefs.frameQualityPresetSelectNode, refs.frameQualityPresetSelectNode);
   assert.strictEqual(nextRefs.frameQualityPresetSelectNode.value, "high", "remount must render the owner's current quality preset");
   assert.strictEqual(nextRefs.captureResolutionPresetSelectNode.value, "original");
-  assert.strictEqual(nextRefs.exportHoldSecondsInputNode.value, "0.909");
+  assert.strictEqual(nextRefs.exportHoldSecondsInputNode.value, "0.91");
+  assert.strictEqual(getNumericInputValue(nextRefs.exportHoldSecondsInputNode), "0.909");
   const rememberedRecording = assertSettingsGroupState(document.querySelector(".ok-record-recording-group"), true);
   assertSettingsGroupState(document.querySelector(".ok-record-export-group"), true);
   rememberedRecording.toggle.dispatchEvent(new MockEvent("click"));

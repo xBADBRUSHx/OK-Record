@@ -10,7 +10,7 @@ OK-Record 是一个 Photoshop 延时录制面板，用来把长时间绘画过�
 
 普通用户请从 GitHub Releases 下载 `.ccx` 安装文件：
 
-[Win OK-Record v1.0.17](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.17)
+[Win OK-Record v1.0.20](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.20)
 
 图文使用说明：[OK-Record 使用说明](https://xbadbrushx.github.io/OK-Record/)
 
@@ -25,11 +25,12 @@ OK-Record 是一个 Photoshop 延时录制面板，用来把长时间绘画过�
 
 作者目前没有 macOS 开发环境，无法部署和测试 macOS 版本。macOS 用户需要下载源代码自行适配、构建和测试。
 
-## v1.0.17 更新
+## v1.0.20 更新
 
-- 紧凑面板默认大小为 320×520。`OK-Record 设置` 和 `导出设置` 默认折叠，点击标题展开或收起。
-- 使用 Photoshop 原生按钮和下拉菜单，保留绘画计时、录制和手动采样的状态提示。
-- 修复 `每帧停留` 的小数输入被提前改写的问题，保留输入精度。数值框未编辑时显示透明底、细描边和右对齐数字。
+- 修复数值输入框无法编辑的问题，恢复始终可见的 Photoshop 原生输入框。
+- 数值输入框统一为 60px，未编辑时最多显示两位小数，编辑时显示原值；显示舍入不改变计算、导出和保存精度。
+- 修复绘画计时空闲暂停等状态刷新覆盖 `每帧停留` 未提交输入的问题。
+- 保留 320×520 紧凑布局、设置折叠、计时/录制/采样状态提示和计时按钮 Alt 点击功能。
 
 ## 主要功能
 

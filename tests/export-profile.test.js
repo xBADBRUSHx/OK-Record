@@ -26,6 +26,13 @@ assert.deepStrictEqual(
   "duration parts should split decimal seconds without losing precision",
 );
 
+for (const durationSeconds of [10 / 3, 59.999999, 3599.999999, 3600]) {
+  const parts = exportProfile.getDurationParts(durationSeconds);
+  assert.strictEqual(parts.minutes * 60 + parts.seconds, durationSeconds,
+    "splitting duration for presentation must not round internal timing");
+  assert(parts.seconds >= 0 && parts.seconds < 60);
+}
+
 assert.deepStrictEqual(
   exportProfile.calculateExportTiming(10, 5, 30),
   {
