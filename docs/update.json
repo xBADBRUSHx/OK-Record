@@ -1,9 +1,9 @@
 {
   "schema": "ok-record.update-manifest.v1",
-  "version": "1.0.20",
-  "releaseDate": "2026-11-02",
-  "releasePageUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.20",
-  "downloadUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/download/v1.0.20/OK-Record_with-ffmpeg.ccx",
+  "version": "1.1.1",
+  "releaseDate": "2026-11-28",
+  "releasePageUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.1",
+  "downloadUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/download/v1.1.1/OK-Record_with-ffmpeg.ccx",
   "netdiskUrl": "",
-  "summary": "v1.0.20 修复数值输入框无法编辑和状态刷新覆盖未提交输入的问题；数值框统一为 60px，未编辑时最多显示两位小数，内部计算、导出和保存仍保留完整精度。"
+  "summary": "v1.1.1 更新绘画计时的 Alt 点击说明、旧教程的清空序列帧操作，以及不同 Photoshop 版本和加载方式的设置说明。"
 }

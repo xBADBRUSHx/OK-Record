@@ -410,7 +410,7 @@
       </div>
 
       <h2 id="download">1. 下载哪个版本</h2>
-      <p>下载页面：<a href="https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.20" target="_blank" rel="noopener">Win OK-Record v1.0.20</a></p>
+      <p>下载页面：<a href="https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.1" target="_blank" rel="noopener">Win OK-Record v1.1.1</a></p>
       <p><strong>★ 仅支持 Photoshop 2023 24.4.0 或更高版本。</strong></p>
       <p>Release 页面里有两个 <code>.ccx</code> 安装文件：</p>
       <ul>
@@ -501,7 +501,7 @@
               <td><img class="timer-state-image" src="images/04-绘画计时-结束计时.jpg" alt="绘画计时结束计时状态"></td>
               <td><span class="timer-state-name">结束计时</span></td>
               <td>已经结束本次绘画计时，并显示绘画总时长。</td>
-              <td>按住 <code>Alt</code> 点击按钮可以结束计时；结束后再次点击可重新开始。</td>
+              <td>按住 <code>Alt</code> 用鼠标左键点击顶部计时按钮。显示「绘画总时长」后，再点计时按钮可重新开始。</td>
             </tr>
           </tbody>
         </table>
@@ -651,6 +651,13 @@
       <p>如果导出时出现缺少 FFmpeg 的提示，请安装 FFmpeg，或者使用免配置版。</p>
 
       <h2 id="faq">9. 常见问题</h2>
+      <h3>按视频里的快捷键没有反应</h3>
+      <p>开始录制和手动采样时，请点击 OK-Record 面板上的对应按钮。结束绘画计时需要按住 <code>Alt</code> 并用左键点顶部计时按钮。</p>
+      <p>如果旧视频演示了 <code>Ctrl+Shift+Alt</code> 加点击录制按钮清空序列帧，请使用红色「清空序列帧」按钮并确认。这项操作从 v1.0.2 起已移到该按钮。</p>
+
+      <h3>切换 Photoshop 版本后设置怎么不同了</h3>
+      <p>每个 Photoshop 主版本各自保存 OK-Record 设置。安装的插件与 UXP 开发者工具加载的插件也各用自己的设置。</p>
+
       <h3>找不到导出的视频</h3>
       <p>导出视频默认在 <code>延时录制_Recordings/exports</code> 文件夹里。也可以在 OK-Record 面板里点击打开导出目录查看。</p>
 
@@ -748,7 +755,7 @@
         "结束计时": "Ended",
         "已经结束本次绘画计时，并显示绘画总时长。": "This painting timer session has ended and the total painting time is shown.",
         "按住": "Hold",
-        "点击按钮可以结束计时；结束后再次点击可重新开始。": "and click the button to end timing; after it ends, click again to restart.",
+        "用鼠标左键点击顶部计时按钮。显示「绘画总时长」后，再点计时按钮可重新开始。": "and left-click the timer at the top of the panel. Once the painting time total appears, click the timer again to restart.",
         "点击绘画计时按钮开始计时。": "Click the painting timer button to start timing.",
         "需要暂停时再次点击该按钮。": "Click the same button again to pause.",
         "需要继续时再点击一次。": "Click it again to continue.",
@@ -839,6 +846,13 @@
         "安装后请重启 Photoshop，再导出视频。": "After installation, restart Photoshop before exporting video.",
         "如果导出时出现缺少 FFmpeg 的提示，请安装 FFmpeg，或者使用免配置版。": "If export shows a missing FFmpeg message, install FFmpeg or use the no-configuration version.",
         "免配置版。": "no-configuration version.",
+        "按视频里的快捷键没有反应": "Shortcuts from the video do not respond",
+        "开始录制和手动采样时，请点击 OK-Record 面板上的对应按钮。结束绘画计时需要按住": "Use the OK-Record panel buttons to start recording and take a manual capture. To end painting timing, hold",
+        "并用左键点顶部计时按钮。": "and left-click the timer at the top of the panel.",
+        "如果旧视频演示了": "If an older video shows",
+        "加点击录制按钮清空序列帧，请使用红色「清空序列帧」按钮并确认。这项操作从 v1.0.2 起已移到该按钮。": "while clicking Record to clear frames, use the red Clear Frames button and confirm. The action moved there in v1.0.2.",
+        "切换 Photoshop 版本后设置怎么不同了": "Settings differ after switching Photoshop versions",
+        "每个 Photoshop 主版本各自保存 OK-Record 设置。安装的插件与 UXP 开发者工具加载的插件也各用自己的设置。": "Each major Photoshop version stores its own OK-Record settings. An installed plugin and one loaded through UXP Developer Tool also have separate settings.",
         "找不到导出的视频": "Cannot find the exported video",
         "导出视频默认在": "Exported videos are saved by default in",
         "文件夹里。也可以在 OK-Record 面板里点击打开导出目录查看。": "You can also click Open Export Folder in the OK-Record panel.",

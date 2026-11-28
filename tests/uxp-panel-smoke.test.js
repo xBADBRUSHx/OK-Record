@@ -947,8 +947,18 @@ async function run() {
   }
   assert.strictEqual(paintingTimerButton.textContent, "绘画总时长 00:00:02");
   assert(paintingTimerButton.classList.contains("ok-record-timer-clock-ended"));
-  sandbox.setPaintingTimerState(initialTimerState);
+  sandbox.setPaintingTimerState({ ...initialTimerState, enabled: true, accumulatedSeconds: 2 });
   sandbox.updateControlState();
+  paintingTimerButton.dispatchEvent(new MockEvent("keydown", { key: "Alt", altKey: true }));
+  assert.strictEqual(paintingTimerButton.getAttribute("aria-pressed"), "true", "Alt alone must leave the timer enabled");
+  paintingTimerButton.dispatchEvent(new MockEvent("click"));
+  assert.strictEqual(paintingTimerButton.textContent, "已暂停 00:00:02", "a plain click must pause");
+  paintingTimerButton.dispatchEvent(new MockEvent("click", { altKey: true }));
+  assert.strictEqual(paintingTimerButton.textContent, "绘画总时长 00:00:02", "Alt-click must end the paused session");
+  paintingTimerButton.dispatchEvent(new MockEvent("click"));
+  await waitForCondition(() => paintingTimerButton.getAttribute("aria-pressed") === "true", "a plain click after ending must start a new session");
+  assert.strictEqual(paintingTimerButton.textContent, "00:00:00", "a new session must start from zero");
+  sandbox.resetPaintingTimer({ announce: false });
   numberInputs[0].value = "0";
   numberInputs[0].dispatchEvent(new MockEvent("change"));
   assert.strictEqual(numberInputs[0].value, "1", "zero sampling interval must clamp back to the 1 second minimum");

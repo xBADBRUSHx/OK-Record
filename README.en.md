@@ -10,7 +10,7 @@ It does not continuously record your screen. Instead, it saves snapshots of the 
 
 Download the `.ccx` installer from GitHub Releases:
 
-[Win OK-Record v1.0.20](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.20)
+[Win OK-Record v1.1.1](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.1)
 
 User guide with screenshots: [OK-Record User Guide](https://xbadbrushx.github.io/OK-Record/)
 
@@ -25,12 +25,10 @@ The current public package is a Windows test build. The release page provides tw
 
 The author currently does not have a macOS development environment and cannot deploy or test the macOS version. macOS users need to download the source code and adapt, build, and test it themselves.
 
-## What's New in v1.0.20
+## What's New in v1.1.1
 
-- Fixes numeric fields that could not be edited by restoring always-visible native Photoshop inputs.
-- Gives every numeric input a 60px width. Unfocused fields show at most two decimal places; editing reveals the original value. Display rounding does not reduce calculation, export or saved-setting precision.
-- Prevents painting-timer idle transitions and other status updates from overwriting an uncommitted `Hold per Frame` edit.
-- Keeps the compact 320×520 layout, collapsible settings, timer/recording/capture status indicators and the timer button's Alt-click action.
+- The guide explains how to end painting timing. Hold Alt and left-click the timer at the top of the panel to see the total.
+- The guide clarifies the clear action shown in older videos and why settings can differ across Photoshop versions or plugin loading methods.
 
 ## Features
 

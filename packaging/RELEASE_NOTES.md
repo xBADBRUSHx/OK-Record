@@ -1,5 +1,21 @@
 # OK-Record Release Notes
 
+## OK-Record v1.1.1 - 2026-11-28
+
+### 中文
+
+Windows 安装包支持 Photoshop 2023 24.4.0 或更高版本。
+
+- 普通左键点击顶部计时按钮可以开始、暂停或继续绘画计时。按住 Alt 再用左键点击可结束并显示总时长。
+- 使用说明补充了旧教程的清空操作、录制和手动采样的面板入口，以及切换 Photoshop 版本或加载方式后设置可能不同的原因。
+
+### English
+
+The Windows installers support Photoshop 2023 24.4.0 or newer.
+
+- Left-click the timer at the top of the panel to start, pause, or resume timing. Hold Alt and left-click to end the session and see the total.
+- The guide clarifies the clear action shown in older videos, the recording and manual capture buttons, and why settings can differ across Photoshop versions or plugin loading methods.
+
 ## OK-Record v1.0.20 - 2026-11-02
 
 ### 中文
