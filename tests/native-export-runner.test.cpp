@@ -13,6 +13,10 @@
 
 namespace fs = std::filesystem;
 
+#ifdef _WIN32
+void AssertCapturedFrameColors(const fs::path& root);
+#endif
+
 namespace {
 
 std::string UniqueSuffix() {
@@ -187,8 +191,6 @@ void AssertTimelineFrameSetDiscovery(const fs::path& root) {
     assert(padFrameSet.outputWidth == 4);
     assert(padFrameSet.outputHeight == 2);
     assert(padFrameSet.padToOutput);
-    assert(padFrameSet.forceScaleToOutput);
-    assert(!padFrameSet.stageInputSequence);
 
     TimelineExportFrameSetRequest majorityRequest = strictRequest;
     majorityRequest.aspectRatioMode = "majority";
@@ -196,7 +198,6 @@ void AssertTimelineFrameSetDiscovery(const fs::path& root) {
     assert(majorityFrameSet.frames.size() == 2);
     assert(majorityFrameSet.frames[0].frameIndex == 1);
     assert(majorityFrameSet.frames[1].frameIndex == 3);
-    assert(majorityFrameSet.stageInputSequence);
     assert(!majorityFrameSet.padToOutput);
 }
 
@@ -306,8 +307,7 @@ void AssertSequenceFrameSetDiscovery(const fs::path& root) {
     request.maxWidth = 1920;
     const ExportFrameSet frameSet = BuildSequenceExportFrameSet(request);
     assert(frameSet.frames.size() == 2);
-    assert(frameSet.filenamePrefix == "step_");
-    assert(frameSet.indexDigits == 3);
+    assert(frameSet.frames.front().frameName == "step_001");
     assert(frameSet.storageSpec.storageFormat == kFrameStoragePng);
     assert(frameSet.outputWidth == 2);
     assert(frameSet.outputHeight == 2);
@@ -362,15 +362,13 @@ ok_record::NativeFfmpegExportResult RunExportSmoke(
     frameSet.exportsDir = exportsDir;
     frameSet.logsDir = logsDir;
     frameSet.frames = {
-        {1, "frame_000001", firstFramePath, {}, {}},
-        {2, "frame_000002", secondFramePath, {}, {}},
+        {1, "frame_000001", firstFramePath, {}, metadata},
+        {2, "frame_000002", secondFramePath, {}, metadata},
     };
     frameSet.metadata = metadata;
     frameSet.storageSpec = {storageFormat, frameExtension};
     frameSet.outputWidth = 2;
     frameSet.outputHeight = 2;
-    frameSet.filenamePrefix = "frame_";
-    frameSet.indexDigits = 6;
     frameSet.sourceType = "test";
     frameSet.sourcePath = framesDir;
 
@@ -388,7 +386,7 @@ void AssertExportResult(const ok_record::NativeFfmpegExportResult& result) {
     assert(fs::file_size(result.outputPath) > 0);
     assert(fs::exists(result.logPath));
     assert(fs::exists(result.progressPath));
-    assert(result.filter == "fps=2,format=yuv420p");
+    assert(result.filter.find("out_color_matrix=bt709") != std::string::npos);
     assert(result.holdSeconds == 0.5);
     assert(result.targetDurationSeconds == 1.0);
     assert(result.sourceFrameCount == 2);
@@ -399,10 +397,55 @@ void AssertExportResult(const ok_record::NativeFfmpegExportResult& result) {
     assert(result.progress.status == "end");
     assert(result.progress.percent == 100.0);
     assert(result.progress.targetDurationSeconds == 1.0);
-    assert(result.progress.frame >= 1);
+    assert(result.progress.frame == 2);
 
     const std::string progressText = ReadText(result.progressPath);
     assert(progressText.find("progress=end") != std::string::npos);
+}
+
+void AssertSrgbJpegSnapshot(const fs::path& root) {
+    using namespace ok_record;
+    const auto project = root / "JPEG 50% complete";
+    const auto frames = GetRecordingsRootPath(PathToUtf8(project)) / "frames";
+    fs::create_directories(frames);
+    const auto jpeg = MakeTinyJpeg();
+    for (unsigned i = 1; i <= 2; ++i) {
+        const auto stem = FormatFrameName(i);
+        WriteBytes(frames / (stem + ".jpeg"), jpeg);
+        WriteText(frames / (stem + ".json"), ExportFrameMetadataJson(i, 2, 2, jpeg.size(), ".jpeg"));
+    }
+    const auto set = BuildTimelineExportFrameSet({PathToUtf8(project), "strict", 1920});
+    WriteBytes(frames / "frame_000003.jpeg", jpeg);
+    bool encodedOriginals = false;
+    const auto video = RunNativeFfmpegExport(set, {1, 30, 18, "snapshot"}, nullptr, [&](const ExportProgress& progress) {
+        if (progress.phase == ExportPhase::Encoding) {
+            for (const auto& file : fs::recursive_directory_iterator(set.tempDir))
+                assert(!file.is_regular_file() || file.path().extension() == ".tmp");
+            encodedOriginals = true;
+        }
+    });
+    assert(encodedOriginals);
+    assert(video.sourceFrameCount == 2 && video.progress.frame == 30);
+    assert(video.filter.find("colorspace=all=bt709") != std::string::npos);
+}
+
+void AssertResizedStepsKeepDuration(const fs::path& root) {
+    using namespace ok_record;
+    const auto steps = root / "resized steps";
+    fs::create_directories(steps);
+    WriteBytes(steps / "step_001.png", MakeTinyPng());
+    // A 4x4 RGB PNG follows the 2x2 RGBA step.
+    WriteBytes(steps / "step_002.png", {
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+        0, 0, 0, 4, 0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0,
+        0, 0, 15, 73, 68, 65, 84, 120, 156, 99, 96, 248, 207, 128, 64, 196,
+        113, 0, 158, 163, 15, 241, 101, 183, 100, 8, 0, 0, 0, 0, 73, 69, 78,
+        68, 174, 66, 96, 130,
+    });
+    const auto set = BuildSequenceExportFrameSet({PathToUtf8(steps), "strict", 1920});
+    const auto video = RunNativeFfmpegExport(set, {1, 30, 18, "resized"});
+    assert(set.outputWidth == 4 && set.outputHeight == 4);
+    assert(video.exportedFrameCount == 2 && video.progress.frame == 30);
 }
 
 ok_record::NativeFfmpegExportResult RunSamplingExportSmoke(const fs::path& root) {
@@ -418,7 +461,7 @@ ok_record::NativeFfmpegExportResult RunSamplingExportSmoke(const fs::path& root)
     fs::create_directories(exportsDir);
     fs::create_directories(logsDir);
 
-    std::vector<CommittedFrameRecord> frames;
+    std::vector<ExportFrame> frames;
     for (uint32_t frameIndex = 1; frameIndex <= 5; ++frameIndex) {
         const std::string frameName = FormatFrameName(frameIndex);
         const fs::path framePath = framesDir / (frameName + kPngFrameExtension);
@@ -446,8 +489,6 @@ ok_record::NativeFfmpegExportResult RunSamplingExportSmoke(const fs::path& root)
     frameSet.storageSpec = {kFrameStoragePng, kPngFrameExtension};
     frameSet.outputWidth = 2;
     frameSet.outputHeight = 2;
-    frameSet.filenamePrefix = "frame_";
-    frameSet.indexDigits = 6;
     frameSet.sourceType = "test";
     frameSet.sourcePath = framesDir;
 
@@ -463,7 +504,7 @@ ok_record::NativeFfmpegExportResult RunSamplingExportSmoke(const fs::path& root)
 void AssertSamplingExportResult(const ok_record::NativeFfmpegExportResult& result) {
     assert(fs::exists(result.outputPath));
     assert(fs::file_size(result.outputPath) > 0);
-    assert(result.filter == "fps=2,format=yuv420p");
+    assert(result.filter.find("out_color_matrix=bt709") != std::string::npos);
     assert(result.holdSeconds == 0.5);
     assert(result.targetDurationSeconds == 1.0);
     assert(result.sourceFrameCount == 5);
@@ -485,6 +526,9 @@ int main() {
     fs::create_directories(root);
 
     try {
+#ifdef _WIN32
+        AssertCapturedFrameColors(root);
+#endif
         const fs::path packageRoot = root / "package";
         const fs::path modulePath = packageRoot / "win" / "x64" / "ok-record-addon.uxpaddon";
         const fs::path bundledFfmpegPath = packageRoot / "vendor" / "ffmpeg" / "win" / "x64" / "ffmpeg.exe";
@@ -521,6 +565,8 @@ int main() {
         AssertExportResult(RunExportSmoke(root, "jpeg-session", kFrameStorageJpeg, kJpegFrameExtension, MakeTinyJpeg(), MakeTinyJpeg()));
         AssertExportResult(RunExportSmoke(root, "png-session", kFrameStoragePng, kPngFrameExtension, MakeTinyPng(), MakeTinyPng()));
         AssertSamplingExportResult(RunSamplingExportSmoke(root));
+        AssertSrgbJpegSnapshot(root);
+        AssertResizedStepsKeepDuration(root);
 
         fs::remove_all(root);
         std::cout << "native export runner tests passed\n";

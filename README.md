@@ -10,7 +10,7 @@ OK-Record 是一个 Photoshop 延时录制面板，用来把长时间绘画过�
 
 普通用户请从 GitHub Releases 下载 `.ccx` 安装文件：
 
-[Win OK-Record v1.1.1](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.1)
+[Win OK-Record v1.1.2](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.2)
 
 图文使用说明：[OK-Record 使用说明](https://xbadbrushx.github.io/OK-Record/)
 
@@ -25,10 +25,10 @@ OK-Record 是一个 Photoshop 延时录制面板，用来把长时间绘画过�
 
 作者目前没有 macOS 开发环境，无法部署和测试 macOS 版本。macOS 用户需要下载源代码自行适配、构建和测试。
 
-## v1.1.1 更新
+## v1.1.2 更新
 
-- 使用说明补充了绘画计时的结束操作。按住 Alt，用左键点面板顶部的计时按钮即可查看总时长。
-- 说明旧教程的清空操作，以及切换 Photoshop 版本或插件加载方式后设置可能不同的原因。
+- 步骤 PNG 保留 RGB 画稿的色彩配置和透明度。sRGB 和 P3 录制都可直接导出为适合分享的 Rec.709 MP4，视频里的透明区域显示为白色。
+- 修正录制中途调整画布尺寸后视频变短、部分竖图导出变形，以及目录名含 `%` 时导出失败的问题。
 
 ## 主要功能
 

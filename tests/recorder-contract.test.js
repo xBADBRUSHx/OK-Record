@@ -28,6 +28,7 @@ const releaseNotes = readText("packaging/RELEASE_NOTES.md");
 const runtimeSmokeChecklist = readText("packaging/RUNTIME_SMOKE_CHECKLIST.md");
 const recorderSchedulerModule = readText("uxp/recorder-scheduler.js");
 const nativeModule = readText("native/src/module.cpp");
+const wicWriter = readText("native/src/wic_frame_io.cpp");
 const nativeExportFrameSetHeader = readText("native/src/export_frame_set.h");
 const nativeExportFrameSetModule = readText("native/src/export_frame_set.cpp");
 const nativeStorageRecoveryHeader = readText("native/src/storage_recovery.h");
@@ -637,7 +638,7 @@ assert(localDocumentation.includes("设置好参数后，可以把面板缩到�
 assert(localDocumentation.includes("images/03_Mini面板.jpg"), "local documentation must show the compact panel main-controls screenshot");
 assert(localDocumentation.includes("After setting the parameters, you can shrink the panel to its minimum size"), "local documentation must translate the compact panel workflow");
 assert(localDocumentation.includes("recording-state-table"), "local documentation must present recording and manual capture states as a table");
-assert(localDocumentation.includes("导出设置用于把序列帧合成为 MP4 视频。"), "local documentation must keep export settings text-first");
+assert(localDocumentation.includes("SDR Rec.709，透明区域显示为白色"), "local documentation must describe SDR export and its white background");
 for (const recordingImageName of [
   "05-录制-初始未开启.jpg",
   "05-录制-开启录制.jpg",
@@ -959,13 +960,13 @@ assert(nativeSources.includes(contract.frame.defaultExtension), "native writer m
 assert(nativeSources.includes(contract.frame.pngStorageFormat), "native writer must recognize PNG frame storage");
 assert(nativeSources.includes(contract.frame.pngExtension), "native writer must write the shared PNG frame extension");
 assert(nativeSources.includes(contract.frame.legacyRawStorageFormat), "native writer must still recognize existing raw-frame directories");
-assert(nativeModule.includes("GUID_ContainerFormatJpeg"), "native writer must encode default frame storage through WIC JPEG");
-assert(nativeModule.includes("GUID_ContainerFormatPng"), "native writer must encode lossless frame storage through WIC PNG");
+assert(wicWriter.includes("GUID_ContainerFormatJpeg"), "native writer must encode default frame storage through WIC JPEG");
+assert(wicWriter.includes("GUID_ContainerFormatPng"), "native writer must encode lossless frame storage through WIC PNG");
 assert(nativeModule.includes("CGImageDestinationCreateWithURL"), "native writer must encode JPEG/PNG through ImageIO on macOS");
 assert(nativeSources.includes('pixelFormat == "RGB" && components == 3'), "native writer must accept opaque RGB 8-bit pixels returned by Photoshop imaging");
 assert(nativeSources.includes('pixelFormat == "RGBA" && components == 4'), "native writer must continue accepting RGBA 8-bit pixels returned by Photoshop imaging");
-assert(nativeModule.includes("ConvertRgbSourceToBgrOnWhite"), "native JPEG writer must normalize RGB/RGBA source pixels before encoding");
-assert(nativeModule.includes("ConvertRgbSourceToBgra"), "native PNG writer must normalize RGB/RGBA source pixels before encoding");
+assert(wicWriter.includes("ConvertRgbSourceToBgrOnWhite"), "native JPEG writer must normalize RGB/RGBA source pixels before encoding");
+assert(wicWriter.includes("ConvertRgbSourceToBgra"), "native PNG writer must normalize RGB/RGBA source pixels before encoding");
 assert(nativeExportRunnerModule.includes("posix_spawn"), "native exporter must run FFmpeg through the macOS process API");
 assert(nativeExportRunnerModule.includes("ResolveBundledFfmpegPathFromModulePath"), "native exporter must look for bundled FFmpeg before falling back to PATH on Windows");
 assert(nativeExportRunnerModule.includes('"vendor" / "ffmpeg" / "win" / "x64" / "ffmpeg.exe"'), "native exporter must use the packaged Windows FFmpeg location");
@@ -973,7 +974,6 @@ assert(nativeExportRunnerModule.includes('fs::path(directory) / "ffmpeg"'), "nat
 assert(buildReleaseWindowsScript.includes("BundledFfmpegPath"), "Windows packaging must support a bundled FFmpeg variant");
 assert(buildReleaseWindowsScript.includes("THIRD_PARTY_NOTICES.md"), "Windows bundled FFmpeg packaging must include third-party notices");
 assert(gitignore.includes("vendor/ffmpeg/"), "repo must ignore local bundled FFmpeg staging paths");
-assert(nativeModule.includes("stream.Reset();"), "native JPEG writer must release the WIC stream before atomic rename");
 assert(nativeSources.includes("frameStorageFormat"), "native metadata must record frame storage format");
 assert(nativeSources.includes("frameQualityPreset"), "native metadata must record frame quality preset");
 assert(nativeSources.includes("jpegQuality"), "native metadata must record JPEG quality");

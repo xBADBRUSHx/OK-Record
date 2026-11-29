@@ -1,4 +1,5 @@
 #include "export_runner.h"
+#include "export_color_frames.h"
 
 #include <algorithm>
 #include <chrono>
@@ -7,6 +8,7 @@
 #include <ctime>
 #include <exception>
 #include <functional>
+#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -58,23 +60,14 @@ std::string FormatUtcTimestampForFilename() {
     return timestamp.str();
 }
 
-std::string FormatDoubleArgument(double value) {
-    std::ostringstream text;
-    text << std::fixed << std::setprecision(6) << value;
-    std::string result = text.str();
-    while (!result.empty() && result.back() == '0') {
-        result.pop_back();
+ProcessArgument ImageSequencePattern(const fs::path& directory, const std::string& extension) {
+    ProcessArgument pattern;
+    for (const auto ch : directory.native()) {
+        if (ch == '%') pattern += ch;
+        pattern += ch;
     }
-    if (!result.empty() && result.back() == '.') {
-        result.pop_back();
-    }
-    return result.empty() ? "0" : result;
-}
-
-std::string BuildImageSequencePattern(const std::string& prefix, uint32_t indexDigits, const std::string& extension) {
-    std::ostringstream pattern;
-    pattern << prefix << "%0" << indexDigits << "d" << extension;
-    return pattern.str();
+    pattern += fs::path::preferred_separator;
+    return pattern + fs::path("frame_%06d" + extension).native();
 }
 
 uint32_t CalculateMaxExportedFrameCount(double targetDurationSeconds, uint32_t outputFps) {
@@ -95,8 +88,8 @@ uint32_t CalculateMaxExportedFrameCount(double targetDurationSeconds, uint32_t o
     return static_cast<uint32_t>(rawFrameCount);
 }
 
-std::vector<CommittedFrameRecord> SelectRepresentativeFrames(
-    const std::vector<CommittedFrameRecord>& frames,
+std::vector<const ExportFrame*> SelectRepresentativeFrames(
+    const std::vector<ExportFrame>& frames,
     uint32_t maxFrameCount) {
     if (frames.empty()) {
         return {};
@@ -104,14 +97,16 @@ std::vector<CommittedFrameRecord> SelectRepresentativeFrames(
     if (maxFrameCount == 0) {
         throw std::runtime_error("Export representative frame count must be greater than zero");
     }
+    std::vector<const ExportFrame*> selectedFrames;
     if (frames.size() <= maxFrameCount) {
-        return frames;
+        selectedFrames.reserve(frames.size());
+        for (const auto& frame : frames) selectedFrames.push_back(&frame);
+        return selectedFrames;
     }
     if (maxFrameCount == 1) {
-        return {frames.back()};
+        return {&frames.back()};
     }
 
-    std::vector<CommittedFrameRecord> selectedFrames;
     selectedFrames.reserve(maxFrameCount);
     const double sourceLastIndex = static_cast<double>(frames.size() - 1);
     const double selectedLastIndex = static_cast<double>(maxFrameCount - 1);
@@ -124,11 +119,11 @@ std::vector<CommittedFrameRecord> SelectRepresentativeFrames(
         if (sourceIndex >= frames.size()) {
             sourceIndex = frames.size() - 1;
         }
-        selectedFrames.push_back(frames[sourceIndex]);
+        selectedFrames.push_back(&frames[sourceIndex]);
         previousSourceIndex = sourceIndex;
     }
-    selectedFrames.front() = frames.front();
-    selectedFrames.back() = frames.back();
+    selectedFrames.front() = &frames.front();
+    selectedFrames.back() = &frames.back();
     return selectedFrames;
 }
 
@@ -461,25 +456,28 @@ fs::path ResolveFfmpegPath() {
 #endif
 }
 
-std::string BuildExportFilter(const ExportFrameSet& frameSet, uint32_t outputFps) {
+static std::string BuildExportFilter(const ExportFrameSet& frameSet, const FrameMetadata* jpegSource) {
     std::ostringstream filter;
-    if (frameSet.padToOutput) {
-        filter << "scale=" << frameSet.outputWidth << ":" << frameSet.outputHeight
-            << ":force_original_aspect_ratio=decrease,"
-            << "pad=" << frameSet.outputWidth << ":" << frameSet.outputHeight << ":(ow-iw)/2:(oh-ih)/2,";
-    } else if (frameSet.forceScaleToOutput ||
-        frameSet.outputWidth != frameSet.metadata.width ||
-        frameSet.outputHeight != frameSet.metadata.height) {
-        filter << "scale=" << frameSet.outputWidth << ":" << frameSet.outputHeight << ",";
+    if (jpegSource) {
+        if (jpegSource->width != frameSet.outputWidth || jpegSource->height != frameSet.outputHeight)
+            filter << "scale=" << frameSet.outputWidth << ":" << frameSet.outputHeight
+                << ":in_range=full:out_range=full:in_color_matrix=bt601:out_color_matrix=bt601,";
+        // WIC stores these sRGB samples as full-range JFIF Y'CbCr (BT.601 matrix).
+        filter << "colorspace=all=bt709:iprimaries=bt709:itrc=srgb:ispace=bt470bg:irange=pc:range=tv:format=yuv420p";
+        return filter.str();
     }
-    filter << "fps=" << outputFps << ",format=yuv420p";
+    filter << "scale=" << frameSet.outputWidth << ":" << frameSet.outputHeight;
+    if (frameSet.padToOutput) filter << ":force_original_aspect_ratio=decrease";
+    // Request subsampling on this scale so that it owns the RGB-to-YUV matrix.
+    filter << ":in_range=full:out_range=limited:out_color_matrix=bt709,format=yuv420p";
+    if (frameSet.padToOutput)
+        filter << ",pad=" << frameSet.outputWidth << ":" << frameSet.outputHeight << ":(ow-iw)/2:(oh-ih)/2";
     return filter.str();
 }
 
 NativeFfmpegExportResult RunNativeFfmpegExport(
     const ExportFrameSet& frameSet,
-    const NativeFfmpegExportRequest& request,
-    const std::atomic_bool* cancelled,
+    const NativeFfmpegExportRequest& request, const std::atomic_bool* cancelled,
     const ExportProgressCallback& reportProgress) {
     CheckExportCancelled(cancelled);
     if (frameSet.frames.empty()) {
@@ -509,7 +507,8 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
 
     const uint32_t sourceFrameCount = static_cast<uint32_t>(frameSet.frames.size());
     const uint32_t maxExportedFrameCount = CalculateMaxExportedFrameCount(request.targetDurationSeconds, request.outputFps);
-    const std::vector<CommittedFrameRecord> exportFrames = SelectRepresentativeFrames(frameSet.frames, maxExportedFrameCount);
+    // Selection borrows records only for this synchronous call; frameSet is not mutated.
+    const auto exportFrames = SelectRepresentativeFrames(frameSet.frames, maxExportedFrameCount);
     if (exportFrames.empty()) {
         throw std::runtime_error("Export representative frame set is empty");
     }
@@ -519,145 +518,171 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
         throw std::runtime_error("Export calculated holdSeconds must be greater than zero");
     }
     const bool samplingApplied = exportedFrameCount < sourceFrameCount;
-    const bool stageInputSequence = frameSet.stageInputSequence || samplingApplied;
-    const double inputFps = 1.0 / holdSeconds;
-    const std::string filter = BuildExportFilter(frameSet, request.outputFps);
-    fs::path inputFramesDir = frameSet.framesDir;
-    std::string inputFilenamePrefix = frameSet.filenamePrefix;
-    uint32_t inputIndexDigits = frameSet.indexDigits;
-    uint32_t inputStartNumber = exportFrames.front().frameIndex;
+    const bool rawInput = IsRawFrameStorage(frameSet.storageSpec);
+    const auto expectedFrames = static_cast<uint32_t>(std::max(1LL, std::llround(request.targetDurationSeconds * request.outputFps)));
+    const std::string inputRate = std::to_string(static_cast<uint64_t>(exportedFrameCount) * request.outputFps) +
+        "/" + std::to_string(expectedFrames);
+    // The bundled image2 demuxer requires seekable numbered files.
+    // Reserve the directory atomically so two exports cannot clean up each other's files.
+    if (!fs::create_directory(stagedInputDir))
+        throw std::runtime_error("Export staged input already exists: " + PathToUtf8(stagedInputDir));
 
-    try {
-    if (stageInputSequence) {
-        fs::create_directories(stagedInputDir);
-        uint32_t stagedFrameIndex = 1;
-        for (const CommittedFrameRecord& frame : exportFrames) {
-            CheckExportCancelled(cancelled);
-            const std::string stagedFrameName = FormatFrameName(stagedFrameIndex);
-            fs::copy_file(
-                frame.framePath,
-                stagedInputDir / (stagedFrameName + frameSet.storageSpec.frameExtension),
-                fs::copy_options::none);
-            ++stagedFrameIndex;
+    const auto cleanup = [&](bool published) {
+        std::error_code videoError, framesError;
+        if (!published) fs::remove(tempOutputPath, videoError);
+        fs::remove_all(stagedInputDir, framesError);
+        if (videoError || framesError) {
+            std::ofstream(logPath, std::ios::app) << "\nExport scratch cleanup warning (system errors): video="
+                << videoError.value() << ", staged frames=" << framesError.value() << "\n";
         }
-        inputFramesDir = stagedInputDir;
-        inputFilenamePrefix = "frame_";
-        inputIndexDigits = 6;
-        inputStartNumber = 1;
-    }
-
-    const fs::path framePattern = inputFramesDir /
-        BuildImageSequencePattern(inputFilenamePrefix, inputIndexDigits, frameSet.storageSpec.frameExtension);
-
-    std::vector<ProcessArgument> command = {
-        MakeProcessArgument(ffmpegPath),
-        MakeProcessArgument("-y"),
-        MakeProcessArgument("-hide_banner"),
-        MakeProcessArgument("-progress"),
-        MakeProcessArgument(progressPath),
-        MakeProcessArgument("-f"),
-        MakeProcessArgument("image2"),
-        MakeProcessArgument("-framerate"),
-        MakeProcessArgument(FormatDoubleArgument(inputFps)),
     };
-    if (IsRawFrameStorage(frameSet.storageSpec)) {
-        const std::string videoSize = std::to_string(frameSet.metadata.width) + "x" + std::to_string(frameSet.metadata.height);
-        command.push_back(MakeProcessArgument("-vcodec"));
-        command.push_back(MakeProcessArgument("rawvideo"));
-        command.push_back(MakeProcessArgument("-pixel_format"));
-        command.push_back(MakeProcessArgument("rgba"));
-        command.push_back(MakeProcessArgument("-video_size"));
-        command.push_back(MakeProcessArgument(videoSize));
-    }
-    command.insert(command.end(), {
-        MakeProcessArgument("-start_number"),
-        MakeProcessArgument(std::to_string(inputStartNumber)),
-        MakeProcessArgument("-i"),
-        MakeProcessArgument(framePattern),
-        MakeProcessArgument("-vf"),
-        MakeProcessArgument(filter),
-        MakeProcessArgument("-c:v"),
-        MakeProcessArgument("libx264"),
-        MakeProcessArgument("-crf"),
-        MakeProcessArgument(std::to_string(request.crf)),
-        MakeProcessArgument("-preset"),
-        MakeProcessArgument("medium"),
-        MakeProcessArgument("-movflags"),
-        MakeProcessArgument("+faststart"),
-        MakeProcessArgument("-f"),
-        MakeProcessArgument("mp4"),
-        MakeProcessArgument(tempOutputPath),
-    });
 
-    CheckExportCancelled(cancelled);
-    const double targetDurationSeconds = static_cast<double>(exportedFrameCount) * holdSeconds;
-    if (reportProgress) {
-        reportProgress({ExportPhase::Encoding, {}});
-    }
-    auto nextProgressRead = std::chrono::steady_clock::now();
-    const uint32_t exitCode = RunProcessToLog(ffmpegPath, command, logPath, cancelled, [&] {
-        const auto now = std::chrono::steady_clock::now();
-        if (!reportProgress || now < nextProgressRead) {
-            return;
+    NativeFfmpegExportResult result;
+    try {
+        ExportColorFrames colors;
+        const auto& first = *exportFrames.front();
+        const bool directJpeg = frameSet.sourceType == "timeline" && IsJpegFrameStorage(frameSet.storageSpec)
+            && !frameSet.padToOutput && std::all_of(exportFrames.begin(), exportFrames.end(), [&](const auto* frame) {
+                CheckExportCancelled(cancelled);
+                return frame->metadata.width == first.metadata.width && frame->metadata.height == first.metadata.height
+                    && colors.CanReadSrgbJpegDirectly(*frame);
+            });
+        // image2 requires consecutive files and looks one frame ahead with a signed index.
+        const auto lastIndex = exportFrames.back()->frameIndex;
+        const bool readOriginals = directJpeg && lastIndex < static_cast<uint32_t>(std::numeric_limits<int32_t>::max())
+            && uint64_t(lastIndex) + 1 == uint64_t(first.frameIndex) + exportedFrameCount;
+        const std::string inputExtension = directJpeg ? frameSet.storageSpec.frameExtension : kPngFrameExtension;
+        uint32_t assumedSrgb = 0;
+        if (!readOriginals) {
+            uint32_t stagedIndex = 1;
+            for (const auto* frame : exportFrames) {
+                CheckExportCancelled(cancelled);
+                const auto name = FormatFrameName(stagedIndex++);
+                try {
+                    if (directJpeg) fs::copy_file(frame->framePath, stagedInputDir / (name + inputExtension));
+                    else assumedSrgb += colors.WriteRec709Png(*frame, rawInput, stagedInputDir / (name + kPngFrameExtension),
+                        frameSet.outputWidth, frameSet.outputHeight, frameSet.padToOutput, cancelled);
+                } catch (const std::exception& error) {
+                    CheckExportCancelled(cancelled);
+                    throw std::runtime_error("Unable to prepare video frame " + PathToUtf8(frame->framePath) + ": " + error.what());
+                }
+            }
         }
-        nextProgressRead = now + std::chrono::milliseconds(250);
-        if (!fs::exists(progressPath)) {
-            return;
+        const auto framePattern = ImageSequencePattern(readOriginals ? first.framePath.parent_path() : stagedInputDir, inputExtension);
+        const auto filter = BuildExportFilter(frameSet, directJpeg ? &first.metadata : nullptr);
+        std::vector<ProcessArgument> command = {
+            MakeProcessArgument(ffmpegPath),
+            MakeProcessArgument("-y"),
+            MakeProcessArgument("-hide_banner"),
+            MakeProcessArgument("-xerror"),
+            MakeProcessArgument("-progress"),
+            MakeProcessArgument(progressPath),
+            MakeProcessArgument("-f"),
+            MakeProcessArgument("image2"),
+            MakeProcessArgument("-framerate"),
+            MakeProcessArgument(inputRate),
+        };
+        if (!directJpeg) command.insert(command.end(), {
+            // WIC wrote full-range Rec.709 RGB samples; image2 gets their exact transfer here.
+            MakeProcessArgument("-color_primaries"), MakeProcessArgument("bt709"),
+            MakeProcessArgument("-color_trc"), MakeProcessArgument("bt709"),
+            MakeProcessArgument("-colorspace"), MakeProcessArgument("rgb"),
+            MakeProcessArgument("-color_range"), MakeProcessArgument("pc"),
+        });
+        command.insert(command.end(), {
+            MakeProcessArgument("-start_number_range"),
+            MakeProcessArgument("1"),
+            MakeProcessArgument("-start_number"),
+            MakeProcessArgument(std::to_string(readOriginals ? first.frameIndex : 1)),
+            MakeProcessArgument("-i"),
+            framePattern,
+        });
+        if (readOriginals) {
+            // A filtered timeline can end before the last JPEG on disk or gain frames while encoding.
+            command.insert(command.end(), {MakeProcessArgument("-frames:v"), MakeProcessArgument(std::to_string(expectedFrames))});
+        }
+        command.insert(command.end(), {
+            MakeProcessArgument("-vf"),
+            MakeProcessArgument(filter),
+            // Output CFR scheduling spans decoder/filter reinitialization when inputs change size.
+            MakeProcessArgument("-r"),
+            MakeProcessArgument(std::to_string(request.outputFps)),
+            MakeProcessArgument("-fps_mode"),
+            MakeProcessArgument("cfr"),
+            MakeProcessArgument("-c:v"),
+            MakeProcessArgument("libx264"),
+            MakeProcessArgument("-color_primaries"), MakeProcessArgument("bt709"),
+            MakeProcessArgument("-color_trc"), MakeProcessArgument("bt709"),
+            MakeProcessArgument("-colorspace"), MakeProcessArgument("bt709"),
+            MakeProcessArgument("-color_range"), MakeProcessArgument("tv"),
+            MakeProcessArgument("-crf"),
+            MakeProcessArgument(std::to_string(request.crf)),
+            MakeProcessArgument("-preset"),
+            MakeProcessArgument("medium"),
+            MakeProcessArgument("-movflags"),
+            MakeProcessArgument("+faststart"),
+            MakeProcessArgument("-f"),
+            MakeProcessArgument("mp4"),
+            MakeProcessArgument(tempOutputPath),
+        });
+
+        CheckExportCancelled(cancelled);
+        const double targetDurationSeconds = static_cast<double>(exportedFrameCount) * holdSeconds;
+        if (reportProgress) reportProgress({ExportPhase::Encoding, {}});
+        auto nextProgressRead = std::chrono::steady_clock::now();
+        const uint32_t exitCode = RunProcessToLog(ffmpegPath, command, logPath, cancelled, [&] {
+            const auto now = std::chrono::steady_clock::now();
+            if (!reportProgress || now < nextProgressRead) return;
+            nextProgressRead = now + std::chrono::milliseconds(250);
+            // The file is created by FFmpeg after process startup.
+            if (!fs::exists(progressPath)) return;
+            const auto progress = ParseFfmpegProgressFile(progressPath, targetDurationSeconds,
+                expectedFrames);
+            if (progress.parsed) reportProgress({
+                progress.status == "end" ? ExportPhase::Finishing : ExportPhase::Encoding, progress});
+        });
+        if (assumedSrgb) {
+            std::ofstream(logPath, std::ios::app) << "\nFrames with unspecified color treated as sRGB: " << assumedSrgb << "\n";
+        }
+        CheckExportCancelled(cancelled);
+        if (exitCode != 0) {
+            throw std::runtime_error(
+                "FFmpeg export failed with exit code " + std::to_string(exitCode) +
+                ". Log: " + PathToUtf8(logPath) +
+                ". Progress: " + PathToUtf8(progressPath));
+        }
+        if (!fs::exists(tempOutputPath)) {
+            throw std::runtime_error("FFmpeg did not create export output. Log: " + PathToUtf8(logPath));
         }
         const FfmpegExportProgress progress = ParseFfmpegProgressFile(
             progressPath,
             targetDurationSeconds,
-            static_cast<uint32_t>(std::ceil(targetDurationSeconds * request.outputFps)));
-        if (progress.parsed) {
-            reportProgress({progress.status == "end" ? ExportPhase::Finishing : ExportPhase::Encoding, progress});
-        }
-    });
-    CheckExportCancelled(cancelled);
-    if (exitCode != 0) {
-        throw std::runtime_error(
-            "FFmpeg export failed with exit code " + std::to_string(exitCode) +
-            ". Log: " + PathToUtf8(logPath) +
-            ". Progress: " + PathToUtf8(progressPath));
-    }
-    if (!fs::exists(tempOutputPath)) {
-        throw std::runtime_error("FFmpeg did not create export output. Log: " + PathToUtf8(logPath));
-    }
-    const FfmpegExportProgress progress = ParseFfmpegProgressFile(
-        progressPath,
-        targetDurationSeconds,
-        static_cast<uint32_t>(std::ceil(targetDurationSeconds * request.outputFps)));
-    if (reportProgress) {
-        reportProgress({ExportPhase::Finishing, progress});
-    }
-    CheckExportCancelled(cancelled);
-    fs::rename(tempOutputPath, finalOutputPath);
-    if (stageInputSequence) {
-        std::error_code cleanupError;
-        fs::remove_all(stagedInputDir, cleanupError);
-    }
-
-    return {
-        ffmpegPath,
-        finalOutputPath,
-        logPath,
-        progressPath,
-        filter,
-        holdSeconds,
-        targetDurationSeconds,
-        sourceFrameCount,
-        exportedFrameCount,
-        sourceFrameCount - exportedFrameCount,
-        samplingApplied,
-        progress,
-    };
+            expectedFrames);
+        if (!progress.parsed || progress.status != "end" || progress.frame != expectedFrames)
+            throw std::runtime_error("FFmpeg export failed to encode the complete timeline. Log: " + PathToUtf8(logPath));
+        result = {
+            ffmpegPath,
+            finalOutputPath,
+            logPath,
+            progressPath,
+            filter,
+            holdSeconds,
+            targetDurationSeconds,
+            sourceFrameCount,
+            exportedFrameCount,
+            sourceFrameCount - exportedFrameCount,
+            samplingApplied,
+            progress,
+        };
+        if (reportProgress) reportProgress({ExportPhase::Finishing, progress});
+        CheckExportCancelled(cancelled);
+        fs::rename(tempOutputPath, finalOutputPath);
     } catch (...) {
-        std::error_code cleanupError;
-        fs::remove(tempOutputPath, cleanupError);
-        if (stageInputSequence) {
-            fs::remove_all(stagedInputDir, cleanupError);
-        }
+        cleanup(false);
         throw;
     }
+    cleanup(true);
+    return result;
 }
 
 }  // namespace ok_record

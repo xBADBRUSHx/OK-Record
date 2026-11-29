@@ -14,9 +14,14 @@ clang++ -std=c++17 -pthread \
 clang++ -std=c++17 -pthread \
   -I"$REPO_ROOT/native/src" \
   "$REPO_ROOT/tests/native-export-cancel.test.cpp" \
+  "$REPO_ROOT/native/src/export_color_frames_mac.cpp" \
   "$REPO_ROOT/native/src/export_runner.cpp" \
   "$REPO_ROOT/native/src/export_progress.cpp" \
+  "$REPO_ROOT/native/src/rgb_icc_profile.cpp" \
   "$REPO_ROOT/native/src/storage_recovery.cpp" \
+  -framework CoreFoundation \
+  -framework CoreGraphics \
+  -framework ImageIO \
   -o "$OUT_DIR/native-export-cancel.test"
 
 "$OUT_DIR/native-export-cancel.test" "$FAKE_DIR"

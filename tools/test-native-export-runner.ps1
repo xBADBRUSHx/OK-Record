@@ -58,10 +58,17 @@ $compileArgs = @(
     "/Fo$buildDir\",
     "/Fd$buildDir\native-export-runner.test.pdb",
     $testSource,
+    (Join-Path $repoRoot "tests\native-frame-color.test.cpp"),
     $frameSetSource,
     $runnerSource,
     $progressSource,
     $recoverySource,
+    (Join-Path $repoRoot "native\src\export_color_frames.cpp"),
+    (Join-Path $repoRoot "native\src\rgb_icc_profile.cpp"),
+    (Join-Path $repoRoot "native\src\wic_frame_io.cpp"),
+    "mscms.lib",
+    "shell32.lib",
+    "uuid.lib",
     "windowscodecs.lib",
     "ole32.lib"
 )

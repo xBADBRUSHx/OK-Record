@@ -1,5 +1,21 @@
 # OK-Record Release Notes
 
+## OK-Record v1.1.2 - 2026-11-30
+
+### 中文
+
+Windows 安装包支持 Photoshop 2023 24.4.0 或更高版本。
+
+- 步骤 PNG 保留 RGB 画稿的色彩配置和透明度。sRGB 和 P3 录制都可直接导出为适合分享的 Rec.709 MP4，视频里的透明区域显示为白色。
+- 修正录制中途调整画布尺寸后视频变短、部分竖图导出变形，以及目录名含 `%` 时导出失败的问题。
+
+### English
+
+The Windows installers support Photoshop 2023 24.4.0 or newer.
+
+- Step PNGs preserve the RGB artwork’s color profile and transparency. Export sRGB and P3 recordings directly to a Rec.709 MP4 for sharing, with transparent areas shown on white.
+- Fixed shortened videos after a canvas resize, distorted portrait images on export, and failed exports from folders with `%` in their names.
+
 ## OK-Record v1.1.1 - 2026-11-28
 
 ### 中文

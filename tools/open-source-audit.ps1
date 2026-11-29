@@ -58,20 +58,25 @@ $secretPatterns = @(
     '\bpassword[[:space:]]*[:=][[:space:]]*[^[:space:]]+'
 )
 
-foreach ($pattern in $secretPatterns) {
-    $matches = @(& git grep -n -I -i -E $pattern -- . 2>$null)
+function Find-AuditText([string]$Pattern, [switch]$IgnoreCase) {
+    $options = @('-n', '-I', '-E')
+    if ($IgnoreCase) { $options += '-i' }
+    & git grep @options -e $Pattern -- . 2>$null
+    if ($LASTEXITCODE -notin 0, 1) { throw "Unable to scan tracked source files." }
     if ($untrackedFiles.Count -gt 0) {
-        $matches += @(& git grep --no-index -n -I -i -E $pattern -- @untrackedFiles 2>$null)
+        & git grep --no-index @options -e $Pattern -- @untrackedFiles 2>$null
+        if ($LASTEXITCODE -notin 0, 1) { throw "Unable to scan untracked source files." }
     }
+}
+
+foreach ($pattern in $secretPatterns) {
+    $matches = @(Find-AuditText $pattern -IgnoreCase)
     if ($matches.Count -gt 0) {
         Write-Error ("Potential secret pattern found:`n$matches")
     }
 }
 
-$localPathMatches = @(& git grep -n -I -E 'C:\\Users\\|E:\\\\|/Users/[^/ ]+' -- . 2>$null)
-if ($untrackedFiles.Count -gt 0) {
-    $localPathMatches += @(& git grep --no-index -n -I -E 'C:\\Users\\|E:\\\\|/Users/[^/ ]+' -- @untrackedFiles 2>$null)
-}
+$localPathMatches = @(Find-AuditText 'C:\\Users\\|E:\\\\|/Users/[^/ ]+')
 if ($localPathMatches.Count -gt 0) {
     $localPathMatches = $localPathMatches | Where-Object { $_ -notlike 'tools/open-source-audit.ps1:*' }
 }
@@ -82,3 +87,4 @@ if ($localPathMatches) {
 
 $modeLabel = if ($PublicUpload) { "public upload" } else { "local source" }
 Write-Host "Open-source audit passed for ${modeLabel}: no tracked or unignored release binaries, SDK folders, capture/export media, PSD/PSB files, zip packages, or obvious secret assignments were found."
+exit 0

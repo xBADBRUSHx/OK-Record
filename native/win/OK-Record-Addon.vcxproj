@@ -74,7 +74,7 @@
       <EnableUAC>false</EnableUAC>
       <ProgramDatabaseFile>$(IntDir)$(TargetName).pdb</ProgramDatabaseFile>
       <ImportLibrary>$(IntDir)$(TargetName).lib</ImportLibrary>
-      <AdditionalDependencies>windowscodecs.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>windowscodecs.lib;ole32.lib;mscms.lib;shell32.lib;uuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -98,12 +98,15 @@
       <EnableUAC>false</EnableUAC>
       <ProgramDatabaseFile>$(IntDir)$(TargetName).pdb</ProgramDatabaseFile>
       <ImportLibrary>$(IntDir)$(TargetName).lib</ImportLibrary>
-      <AdditionalDependencies>windowscodecs.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>windowscodecs.lib;ole32.lib;mscms.lib;shell32.lib;uuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="$(UxpHybridSdkDir)\src\utilities\UxpAddon.cpp" />
     <ClCompile Include="..\src\export_frame_set.cpp" />
+    <ClCompile Include="..\src\export_color_frames.cpp" />
+    <ClCompile Include="..\src\rgb_icc_profile.cpp" />
+    <ClCompile Include="..\src\wic_frame_io.cpp" />
     <ClCompile Include="..\src\export_progress.cpp" />
     <ClCompile Include="..\src\export_runner.cpp" />
     <ClCompile Include="..\src\export_task.cpp" />

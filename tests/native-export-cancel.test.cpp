@@ -55,15 +55,17 @@ ok_record::ExportFrameSet BuildFixture(const fs::path& root) {
     for (const fs::path& directory : {frameSet.framesDir, frameSet.tempDir, frameSet.exportsDir, frameSet.logsDir}) {
         fs::create_directories(directory);
     }
-    for (uint32_t index = 1; index <= 3; ++index) {
-        const std::string name = FormatFrameName(index);
-        const fs::path framePath = frameSet.framesDir / (name + ".rgba");
-        WriteText(framePath, "source frame " + std::to_string(index));
-        frameSet.frames.push_back({index, name, framePath, {}, {}});
-    }
     frameSet.metadata.width = 2;
     frameSet.metadata.height = 2;
     frameSet.metadata.pixelFormat = "RGBA";
+    frameSet.metadata.components = 4;
+    frameSet.metadata.componentSize = 8;
+    for (uint32_t index = 1; index <= 3; ++index) {
+        const std::string name = FormatFrameName(index);
+        const fs::path framePath = frameSet.framesDir / (name + ".rgba");
+        WriteText(framePath, std::string(16, static_cast<char>(index)));
+        frameSet.frames.push_back({index, name, framePath, {}, frameSet.metadata});
+    }
     frameSet.storageSpec = {kFrameStorageRawRgba, kRawFrameExtension};
     frameSet.outputWidth = 2;
     frameSet.outputHeight = 2;

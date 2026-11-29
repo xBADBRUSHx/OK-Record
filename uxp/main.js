@@ -110,6 +110,7 @@ const STEP_FRAME_FILENAME_PREFIX = "step_";
 const STEP_FRAME_INDEX_DIGITS = 3;
 const DEFAULT_CAPTURE_ONLY_WHEN_CHANGED = settingsModel.DEFAULT_CAPTURE_ONLY_WHEN_CHANGED;
 const UNSAVED_DOCUMENT_RECORDING_MESSAGE = recordingContext.UNSAVED_DOCUMENT_RECORDING_MESSAGE;
+const STANDARD_SRGB_PROFILE = "sRGB IEC61966-2.1";
 const DOCUMENT_CONTEXT_CHANGED_MESSAGE = recordingContext.DOCUMENT_CONTEXT_CHANGED_MESSAGE;
 const DOCUMENT_CONTEXT_UNAVAILABLE_MESSAGE = recordingContext.DOCUMENT_CONTEXT_UNAVAILABLE_MESSAGE;
 const RECORDING_CONTINUITY_STATES = recordingContext.RECORDING_CONTINUITY_STATES;
@@ -2079,6 +2080,7 @@ async function captureStepFrame(options) {
       createCaptureExecuteAsModalOptions(commandName, {
         targetWidth: 0,
         documentID,
+        documentPath: documentContext.documentPath,
       }),
     );
     modalReadCompleted = true;
@@ -2191,6 +2193,7 @@ async function captureFrame(options) {
       createCaptureExecuteAsModalOptions(commandName, {
         targetWidth: captureTargetWidth,
         documentID: Number(documentContext.documentId),
+        documentPath: documentContext.documentPath,
       }),
     );
     modalReadCompleted = true;
@@ -2629,13 +2632,25 @@ async function captureCompositeForFrameRead(executionContext, descriptor) {
     }
 
     const getPixelsStartedAtMs = nowMs();
-    imageObj = await imaging.getPixels(createFrameCapturePixelOptions(descriptor));
+    const active = photoshop.app.activeDocument;
+    const source = active && active.id === descriptor.documentID ? active :
+      Array.from(photoshop.app.documents).find(doc => doc.id === descriptor.documentID);
+    if (!source) throw new Error(DOCUMENT_CONTEXT_CHANGED_MESSAGE);
+    const options = createFrameCapturePixelOptions(descriptor);
+    if (source.mode !== photoshop.constants.DocumentMode.RGB ||
+        source.colorProfileType === photoshop.constants.ColorProfileType.NONE) {
+      options.colorProfile = STANDARD_SRGB_PROFILE;
+    }
+    imageObj = await imaging.getPixels(options);
     const getPixelsMs = elapsedMsSince(getPixelsStartedAtMs);
     const imageData = imageObj.imageData;
     // Validate before getData: reading an
     // unsupported CMYK buffer can crash Photoshop before JS can catch an error.
     captureStage = "validate-image-data";
     assertFrameCaptureImageData(imageData);
+    if (!imageData.colorProfile || (options.colorProfile && imageData.colorProfile !== options.colorProfile)) {
+      throw new Error("Photoshop 未返回预期的 RGB 色彩配置。");
+    }
     const getDataStartedAtMs = nowMs();
     captureStage = "getData";
     const sourcePixelData = await imageData.getData({ chunky: true, fullRange: false });
@@ -2659,7 +2674,8 @@ async function captureCompositeForFrameRead(executionContext, descriptor) {
         componentSize: 8,
         pixelFormat: imageData.pixelFormat,
         colorSpace: imageData.colorSpace || "",
-        colorProfile: imageData.colorProfile || "",
+        colorProfile: imageData.colorProfile,
+        sourceDocumentPath: options.colorProfile ? "" : descriptor.documentPath || "",
         hasAlpha: Boolean(imageData.hasAlpha),
         byteLength,
         captureTargetWidth: targetWidth,
@@ -2681,8 +2697,6 @@ function createFrameCapturePixelOptions(descriptor) {
   const targetWidth = getFrameCaptureTargetWidth(descriptor);
   const documentID = Number(descriptor && descriptor.documentID);
   // Convert the returned snapshot only; never change the source document mode.
-  // Leave colorProfile to Photoshop: RGB retains the source profile, while
-  // non-RGB documents use Photoshop's working RGB profile for conversion.
   // PS 25.12 fails when directly converting layered 16-bit composites to 8-bit
   // with alpha. Read at source depth, then quantize 16-bit values below. Do not
   // applyAlpha: manual PNG steps must retain their transparency.

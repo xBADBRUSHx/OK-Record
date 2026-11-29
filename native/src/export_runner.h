@@ -14,22 +14,26 @@ namespace ok_record {
 
 namespace fs = std::filesystem;
 
+struct ExportFrame {
+    uint32_t frameIndex = 0;
+    std::string frameName;
+    fs::path framePath;
+    fs::path metadataPath;
+    FrameMetadata metadata;
+};
+
 struct ExportFrameSet {
     fs::path sessionRoot;
     fs::path framesDir;
     fs::path tempDir;
     fs::path exportsDir;
     fs::path logsDir;
-    std::vector<CommittedFrameRecord> frames;
+    std::vector<ExportFrame> frames;
     FrameMetadata metadata;
     FrameStorageSpec storageSpec;
     uint32_t outputWidth = 0;
     uint32_t outputHeight = 0;
-    bool forceScaleToOutput = false;
     bool padToOutput = false;
-    bool stageInputSequence = false;
-    std::string filenamePrefix = "frame_";
-    uint32_t indexDigits = 6;
     std::string sourceType = "timeline";
     fs::path sourcePath;
     TailRecoveryResult tailRecovery;
@@ -59,7 +63,6 @@ struct NativeFfmpegExportResult {
 
 fs::path ResolveBundledFfmpegPathFromModulePath(const fs::path& modulePath);
 fs::path ResolveFfmpegPath();
-std::string BuildExportFilter(const ExportFrameSet& frameSet, uint32_t outputFps);
 NativeFfmpegExportResult RunNativeFfmpegExport(
     const ExportFrameSet& frameSet,
     const NativeFfmpegExportRequest& request,

@@ -19,12 +19,12 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
-#include <wincodec.h>
-#include <wrl/client.h>
+#include "wic_frame_io.h"
 #endif
 
 #ifdef __APPLE__
+#include "mac_image_io.h"
+#include "rgb_icc_profile.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
@@ -54,6 +54,7 @@ struct FrameWriteRequest {
     std::string pixelFormat;
     std::string colorSpace;
     std::string colorProfile;
+    std::string sourceDocumentPath;
     std::string boundsJson;
     std::string frameStorageFormat;
     std::string frameExtension;
@@ -271,6 +272,7 @@ FrameWriteRequest ReadFrameWriteRequest(addon_env env, addon_value metadataValue
     request.pixelFormat = GetStringProperty(env, metadataValue, "pixelFormat");
     request.colorSpace = GetStringProperty(env, metadataValue, "colorSpace");
     request.colorProfile = GetStringProperty(env, metadataValue, "colorProfile");
+    request.sourceDocumentPath = GetOptionalStringProperty(env, metadataValue, "sourceDocumentPath", "");
     request.boundsJson = GetStringProperty(env, metadataValue, "boundsJson");
     request.frameStorageFormat = GetStringProperty(env, metadataValue, "frameStorageFormat");
     request.frameExtension = GetStringProperty(env, metadataValue, "frameExtension");
@@ -327,6 +329,7 @@ FrameWriteRequest ReadStepFrameWriteRequest(addon_env env, addon_value metadataV
     request.pixelFormat = GetStringProperty(env, metadataValue, "pixelFormat");
     request.colorSpace = GetStringProperty(env, metadataValue, "colorSpace");
     request.colorProfile = GetStringProperty(env, metadataValue, "colorProfile");
+    request.sourceDocumentPath = GetOptionalStringProperty(env, metadataValue, "sourceDocumentPath", "");
     request.boundsJson = GetStringProperty(env, metadataValue, "boundsJson");
     request.frameStorageFormat = kFrameStoragePng;
     request.frameExtension = kPngFrameExtension;
@@ -722,81 +725,24 @@ addon_value CreateSequenceScanValue(
 }
 
 #ifdef _WIN32
-std::string FormatHResult(HRESULT hr) {
-    std::ostringstream text;
-    text << "0x" << std::hex << std::setw(8) << std::setfill('0') << static_cast<uint32_t>(hr);
-    return text.str();
+FrameMetadata WicSourceMetadata(const FrameWriteRequest& request) {
+    FrameMetadata source;
+    source.width = request.width;
+    source.height = request.height;
+    source.components = request.components;
+    source.componentSize = request.componentSize;
+    source.pixelFormat = request.pixelFormat;
+    source.colorProfile = request.colorProfile;
+    source.jpegQuality = request.jpegQuality;
+    return source;
 }
-
-void ThrowIfFailed(HRESULT hr, const char* message) {
-    if (FAILED(hr)) {
-        throw std::runtime_error(std::string(message) + " (HRESULT " + FormatHResult(hr) + ")");
-    }
-}
-
-class ComInitializer {
-public:
-    ComInitializer() {
-        const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        if (SUCCEEDED(hr)) {
-            initialized_ = true;
-            return;
-        }
-        if (hr == RPC_E_CHANGED_MODE) {
-            initialized_ = false;
-            return;
-        }
-        ThrowIfFailed(hr, "Unable to initialize COM for WIC encoding");
-    }
-
-    ~ComInitializer() {
-        if (initialized_) {
-            CoUninitialize();
-        }
-    }
-
-    ComInitializer(const ComInitializer&) = delete;
-    ComInitializer& operator=(const ComInitializer&) = delete;
-
-private:
-    bool initialized_ = false;
-};
-
 #endif
 
 #ifdef __APPLE__
-template <typename T>
-class CfPtr {
-public:
-    explicit CfPtr(T value = nullptr) : value_(value) {}
-    ~CfPtr() {
-        if (value_) {
-            CFRelease(value_);
-        }
-    }
-
-    CfPtr(const CfPtr&) = delete;
-    CfPtr& operator=(const CfPtr&) = delete;
-
-    T get() const {
-        return value_;
-    }
-
-    explicit operator bool() const {
-        return value_ != nullptr;
-    }
-
-private:
-    T value_ = nullptr;
-};
-
-CFURLRef CreateFileUrl(const fs::path& path) {
-    const std::string utf8Path = PathToUtf8(path);
-    return CFURLCreateFromFileSystemRepresentation(
-        nullptr,
-        reinterpret_cast<const UInt8*>(utf8Path.data()),
-        static_cast<CFIndex>(utf8Path.size()),
-        false);
+CGColorSpaceRef CreateCaptureColorSpace(const FrameWriteRequest& request) {
+    const auto profile = ResolveCaptureRgbIccProfile(request.colorProfile, PathFromUtf8(request.sourceDocumentPath));
+    CfPtr<CFDataRef> icc(CFDataCreate(nullptr, profile.data(), static_cast<CFIndex>(profile.size())));
+    return icc ? CGColorSpaceCreateWithICCData(icc.get()) : nullptr;
 }
 
 void ThrowIfFalse(bool condition, const char* message) {
@@ -804,8 +750,6 @@ void ThrowIfFalse(bool condition, const char* message) {
         throw std::runtime_error(message);
     }
 }
-
-#endif
 
 uint8_t FlattenChannelOnWhite(uint8_t channel, uint8_t alpha) {
     return static_cast<uint8_t>((static_cast<uint32_t>(channel) * alpha + 255u * (255u - alpha) + 127u) / 255u);
@@ -816,33 +760,6 @@ size_t GetExpectedRgbSourceByteLength(uint64_t pixelCount, uint32_t components, 
         throw std::runtime_error("Frame is too large to encode as " + storageFormat);
     }
     return static_cast<size_t>(pixelCount) * components;
-}
-
-std::vector<uint8_t> ConvertRgbSourceToBgrOnWhite(const void* frameData, size_t byteLength, const FrameWriteRequest& request) {
-    if (!IsEightBitRgbSource(request)) {
-        throw std::runtime_error("JPEG frame storage currently requires 8-bit RGB or RGBA source pixels");
-    }
-
-    const uint64_t pixelCount = static_cast<uint64_t>(request.width) * request.height;
-    if (pixelCount > std::numeric_limits<size_t>::max() / 3) {
-        throw std::runtime_error("Frame is too large to encode as JPEG");
-    }
-    const size_t expectedByteLength = GetExpectedRgbSourceByteLength(pixelCount, request.components, "JPEG");
-    if (byteLength != expectedByteLength) {
-        throw std::runtime_error("RGB source buffer size does not match JPEG encoder input dimensions");
-    }
-
-    const uint8_t* sourcePixels = static_cast<const uint8_t*>(frameData);
-    std::vector<uint8_t> bgr(static_cast<size_t>(pixelCount) * 3);
-    for (uint64_t pixel = 0; pixel < pixelCount; ++pixel) {
-        const size_t source = static_cast<size_t>(pixel) * request.components;
-        const size_t target = static_cast<size_t>(pixel * 3);
-        const uint8_t alpha = request.components == 4 ? sourcePixels[source + 3] : 255;
-        bgr[target] = FlattenChannelOnWhite(sourcePixels[source + 2], alpha);
-        bgr[target + 1] = FlattenChannelOnWhite(sourcePixels[source + 1], alpha);
-        bgr[target + 2] = FlattenChannelOnWhite(sourcePixels[source], alpha);
-    }
-    return bgr;
 }
 
 std::vector<uint8_t> ConvertRgbSourceToRgbaOnWhite(const void* frameData, size_t byteLength, const FrameWriteRequest& request) {
@@ -873,6 +790,8 @@ std::vector<uint8_t> ConvertRgbSourceToRgbaOnWhite(const void* frameData, size_t
     return flattened;
 }
 
+#endif
+
 uint64_t WriteJpegFrameAtomically(
     const fs::path& tempPath,
     const fs::path& finalPath,
@@ -888,62 +807,8 @@ uint64_t WriteJpegFrameAtomically(
 
 #ifdef _WIN32
     try {
-        std::vector<uint8_t> bgr = ConvertRgbSourceToBgrOnWhite(frameData, byteLength, request);
-        if (request.width > std::numeric_limits<UINT>::max() ||
-            request.height > std::numeric_limits<UINT>::max() ||
-            static_cast<uint64_t>(request.width) * 3 > std::numeric_limits<UINT>::max() ||
-            bgr.size() > std::numeric_limits<UINT>::max()) {
-            throw std::runtime_error("Frame is too large for WIC JPEG encoder");
-        }
-
-        ComInitializer com;
-        using Microsoft::WRL::ComPtr;
-        ComPtr<IWICImagingFactory> factory;
-        ThrowIfFailed(
-            CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
-            "Unable to create WIC imaging factory");
-
-        ComPtr<IWICStream> stream;
-        ThrowIfFailed(factory->CreateStream(&stream), "Unable to create WIC stream");
-        ThrowIfFailed(stream->InitializeFromFilename(tempPath.wstring().c_str(), GENERIC_WRITE), "Unable to open temp JPEG");
-
-        ComPtr<IWICBitmapEncoder> encoder;
-        ThrowIfFailed(factory->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &encoder), "Unable to create JPEG encoder");
-        ThrowIfFailed(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache), "Unable to initialize JPEG encoder");
-
-        ComPtr<IWICBitmapFrameEncode> frameEncode;
-        ComPtr<IPropertyBag2> encoderOptions;
-        ThrowIfFailed(encoder->CreateNewFrame(&frameEncode, &encoderOptions), "Unable to create JPEG frame");
-        if (encoderOptions) {
-            PROPBAG2 option = {};
-            option.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
-            VARIANT value = {};
-            value.vt = VT_R4;
-            value.fltVal = static_cast<float>(request.jpegQuality) / 100.0f;
-            ThrowIfFailed(encoderOptions->Write(1, &option, &value), "Unable to set JPEG quality");
-        }
-
-        ThrowIfFailed(frameEncode->Initialize(encoderOptions.Get()), "Unable to initialize JPEG frame");
-        ThrowIfFailed(frameEncode->SetSize(request.width, request.height), "Unable to set JPEG frame size");
-        WICPixelFormatGUID pixelFormat = GUID_WICPixelFormat24bppBGR;
-        ThrowIfFailed(frameEncode->SetPixelFormat(&pixelFormat), "Unable to set JPEG pixel format");
-        if (!IsEqualGUID(pixelFormat, GUID_WICPixelFormat24bppBGR)) {
-            throw std::runtime_error("WIC JPEG encoder did not accept 24bpp BGR pixels");
-        }
-
-        const UINT stride = request.width * 3;
-        ThrowIfFailed(
-            frameEncode->WritePixels(request.height, stride, static_cast<UINT>(bgr.size()), bgr.data()),
-            "Unable to write JPEG pixels");
-        ThrowIfFailed(frameEncode->Commit(), "Unable to commit JPEG frame");
-        ThrowIfFailed(encoder->Commit(), "Unable to commit JPEG encoder");
-
-        encoderOptions.Reset();
-        frameEncode.Reset();
-        encoder.Reset();
-        stream.Reset();
-        factory.Reset();
-
+        WriteWicFramePixels(tempPath, frameData, byteLength, WicSourceMetadata(request),
+            {kFrameStorageJpeg, kJpegFrameExtension}, PathFromUtf8(request.sourceDocumentPath));
         fs::rename(tempPath, finalPath);
         return fs::file_size(finalPath);
     } catch (...) {
@@ -959,7 +824,7 @@ uint64_t WriteJpegFrameAtomically(
             throw std::runtime_error("JPEG frame dimensions are empty");
         }
 
-        CfPtr<CGColorSpaceRef> colorSpace(CGColorSpaceCreateDeviceRGB());
+        CfPtr<CGColorSpaceRef> colorSpace(CreateCaptureColorSpace(request));
         ThrowIfFalse(static_cast<bool>(colorSpace), "Unable to create JPEG color space");
         CfPtr<CGDataProviderRef> provider(CGDataProviderCreateWithData(nullptr, rgba.data(), rgba.size(), nullptr));
         ThrowIfFalse(static_cast<bool>(provider), "Unable to create JPEG data provider");
@@ -1016,33 +881,7 @@ uint64_t WriteJpegFrameAtomically(
 #endif
 }
 
-std::vector<uint8_t> ConvertRgbSourceToBgra(const void* frameData, size_t byteLength, const FrameWriteRequest& request) {
-    if (!IsEightBitRgbSource(request)) {
-        throw std::runtime_error("PNG frame storage currently requires 8-bit RGB or RGBA source pixels");
-    }
-
-    const uint64_t pixelCount = static_cast<uint64_t>(request.width) * request.height;
-    if (pixelCount > std::numeric_limits<size_t>::max() / 4) {
-        throw std::runtime_error("Frame is too large to encode as PNG");
-    }
-    const size_t expectedByteLength = GetExpectedRgbSourceByteLength(pixelCount, request.components, "PNG");
-    if (byteLength != expectedByteLength) {
-        throw std::runtime_error("RGB source buffer size does not match PNG encoder input dimensions");
-    }
-
-    const uint8_t* sourcePixels = static_cast<const uint8_t*>(frameData);
-    std::vector<uint8_t> bgra(static_cast<size_t>(pixelCount) * 4);
-    for (uint64_t pixel = 0; pixel < pixelCount; ++pixel) {
-        const size_t source = static_cast<size_t>(pixel) * request.components;
-        const size_t target = static_cast<size_t>(pixel * 4);
-        bgra[target] = sourcePixels[source + 2];
-        bgra[target + 1] = sourcePixels[source + 1];
-        bgra[target + 2] = sourcePixels[source];
-        bgra[target + 3] = request.components == 4 ? sourcePixels[source + 3] : 255;
-    }
-    return bgra;
-}
-
+#ifdef __APPLE__
 std::vector<uint8_t> ConvertRgbSourceToRgba(const void* frameData, size_t byteLength, const FrameWriteRequest& request) {
     if (!IsEightBitRgbSource(request)) {
         throw std::runtime_error("PNG frame storage currently requires 8-bit RGB or RGBA source pixels");
@@ -1070,6 +909,8 @@ std::vector<uint8_t> ConvertRgbSourceToRgba(const void* frameData, size_t byteLe
     return rgba;
 }
 
+#endif
+
 uint64_t WritePngFrameAtomically(
     const fs::path& tempPath,
     const fs::path& finalPath,
@@ -1085,53 +926,8 @@ uint64_t WritePngFrameAtomically(
 
 #ifdef _WIN32
     try {
-        std::vector<uint8_t> bgra = ConvertRgbSourceToBgra(frameData, byteLength, request);
-        if (request.width > std::numeric_limits<UINT>::max() ||
-            request.height > std::numeric_limits<UINT>::max() ||
-            static_cast<uint64_t>(request.width) * 4 > std::numeric_limits<UINT>::max() ||
-            bgra.size() > std::numeric_limits<UINT>::max()) {
-            throw std::runtime_error("Frame is too large for WIC PNG encoder");
-        }
-
-        ComInitializer com;
-        using Microsoft::WRL::ComPtr;
-        ComPtr<IWICImagingFactory> factory;
-        ThrowIfFailed(
-            CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
-            "Unable to create WIC imaging factory");
-
-        ComPtr<IWICStream> stream;
-        ThrowIfFailed(factory->CreateStream(&stream), "Unable to create WIC stream");
-        ThrowIfFailed(stream->InitializeFromFilename(tempPath.wstring().c_str(), GENERIC_WRITE), "Unable to open temp PNG");
-
-        ComPtr<IWICBitmapEncoder> encoder;
-        ThrowIfFailed(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder), "Unable to create PNG encoder");
-        ThrowIfFailed(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache), "Unable to initialize PNG encoder");
-
-        ComPtr<IWICBitmapFrameEncode> frameEncode;
-        ComPtr<IPropertyBag2> encoderOptions;
-        ThrowIfFailed(encoder->CreateNewFrame(&frameEncode, &encoderOptions), "Unable to create PNG frame");
-        ThrowIfFailed(frameEncode->Initialize(encoderOptions.Get()), "Unable to initialize PNG frame");
-        ThrowIfFailed(frameEncode->SetSize(request.width, request.height), "Unable to set PNG frame size");
-        WICPixelFormatGUID pixelFormat = GUID_WICPixelFormat32bppBGRA;
-        ThrowIfFailed(frameEncode->SetPixelFormat(&pixelFormat), "Unable to set PNG pixel format");
-        if (!IsEqualGUID(pixelFormat, GUID_WICPixelFormat32bppBGRA)) {
-            throw std::runtime_error("WIC PNG encoder did not accept 32bpp BGRA pixels");
-        }
-
-        const UINT stride = request.width * 4;
-        ThrowIfFailed(
-            frameEncode->WritePixels(request.height, stride, static_cast<UINT>(bgra.size()), bgra.data()),
-            "Unable to write PNG pixels");
-        ThrowIfFailed(frameEncode->Commit(), "Unable to commit PNG frame");
-        ThrowIfFailed(encoder->Commit(), "Unable to commit PNG encoder");
-
-        encoderOptions.Reset();
-        frameEncode.Reset();
-        encoder.Reset();
-        stream.Reset();
-        factory.Reset();
-
+        WriteWicFramePixels(tempPath, frameData, byteLength, WicSourceMetadata(request),
+            {kFrameStoragePng, kPngFrameExtension}, PathFromUtf8(request.sourceDocumentPath));
         fs::rename(tempPath, finalPath);
         return fs::file_size(finalPath);
     } catch (...) {
@@ -1144,7 +940,7 @@ uint64_t WritePngFrameAtomically(
     try {
         std::vector<uint8_t> rgba = ConvertRgbSourceToRgba(frameData, byteLength, request);
 
-        CfPtr<CGColorSpaceRef> colorSpace(CGColorSpaceCreateDeviceRGB());
+        CfPtr<CGColorSpaceRef> colorSpace(CreateCaptureColorSpace(request));
         ThrowIfFalse(static_cast<bool>(colorSpace), "Unable to create PNG color space");
         CfPtr<CGDataProviderRef> provider(CGDataProviderCreateWithData(nullptr, rgba.data(), rgba.size(), nullptr));
         ThrowIfFalse(static_cast<bool>(provider), "Unable to create PNG data provider");

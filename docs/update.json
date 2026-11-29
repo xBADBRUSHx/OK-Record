@@ -1,9 +1,9 @@
 {
   "schema": "ok-record.update-manifest.v1",
-  "version": "1.1.1",
-  "releaseDate": "2026-11-28",
-  "releasePageUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.1",
-  "downloadUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/download/v1.1.1/OK-Record_with-ffmpeg.ccx",
+  "version": "1.1.2",
+  "releaseDate": "2026-11-30",
+  "releasePageUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.2",
+  "downloadUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/download/v1.1.2/OK-Record_with-ffmpeg.ccx",
   "netdiskUrl": "",
-  "summary": "v1.1.1 更新绘画计时的 Alt 点击说明、旧教程的清空序列帧操作，以及不同 Photoshop 版本和加载方式的设置说明。"
+  "summary": "步骤 PNG 保留原稿色彩与透明度，MP4 自动导出为 Rec.709。修正画布缩放后成片变短、竖图变形及含百分号目录的导出问题。"
 }

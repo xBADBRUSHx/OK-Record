@@ -413,6 +413,10 @@ async function run() {
     };
   }
   const photoshopMock = {
+    constants: {
+      DocumentMode: { RGB: "RGB" },
+      ColorProfileType: { NONE: "none" },
+    },
     action: {
       async addNotificationListener(events, listener) {
         actionListeners.push({ events, listener });
@@ -495,8 +499,11 @@ async function run() {
       },
     },
     app: {
+      documents: [],
       activeDocument: {
         id: 1,
+        mode: "RGB",
+        colorProfileType: "working",
         path: path.join(repoRoot, "tests", "out", "mock.psd"),
         activeHistoryState: {
           id: 1,
@@ -1461,6 +1468,8 @@ async function run() {
   // An unsupported host response must be rejected before getData, not after
   // handing CMYK/HDR data to the native writer. Verify disposal on both paths.
   const originalGetPixels = photoshopMock.imaging.getPixels;
+  const profileDocument = { id: 37, mode: "RGB", colorProfileType: "working" };
+  photoshopMock.app.documents.push(profileDocument);
   for (const imageSpec of [
     { colorSpace: { code: "1000", number: 1000 }, pixelFormat: { code: "1000", number: 1000 }, components: 0, componentSize: 8 },
     { colorSpace: "CMYK", pixelFormat: "CMYK", components: 4, componentSize: 8 },
@@ -1493,10 +1502,11 @@ async function run() {
         dispose() { disposed = true; },
       } };
     };
-    const capture = sandbox.captureCompositeForFrameRead({}, { documentID: 37, targetWidth: valid ? 128 : 0 });
+    const capture = sandbox.captureCompositeForFrameRead({}, { documentID: 37, documentPath: "saved.psd", targetWidth: valid ? 128 : 0 });
     if (valid) {
       const result = await capture;
       assert.strictEqual(result.metadata.colorProfile, "test-profile", "preserve the profile reported by Photoshop");
+      assert.strictEqual(result.metadata.sourceDocumentPath, "saved.psd", "the saved RGB document can supply its embedded ICC");
       assert.strictEqual(result.metadata.byteLength, 4 * imageSpec.components);
       assert.strictEqual(result.metadata.componentSize, 8, "native writer always receives 8-bit pixels");
       if (imageSpec.componentSize === 16) {
@@ -1509,16 +1519,39 @@ async function run() {
     }
     assert(disposed, "all image data handles must be disposed, including rejected formats");
   }
+  for (const [mode, profileType, returnedProfile] of [
+    ["RGB", "none", "sRGB IEC61966-2.1"], ["CMYK", "working", "sRGB IEC61966-2.1"],
+    ["Grayscale", "working", "sRGB IEC61966-2.1"], ["CMYK", "working", "custom working RGB"],
+  ]) {
+    Object.assign(profileDocument, { mode, colorProfileType: profileType });
+    let reads = 0;
+    photoshopMock.imaging.getPixels = async (options) => {
+      ++reads;
+      assert.strictEqual(options.colorProfile, "sRGB IEC61966-2.1");
+      const response = await originalGetPixels(options);
+      response.imageData.colorProfile = returnedProfile;
+      return response;
+    };
+    const capture = sandbox.captureCompositeForFrameRead({}, { documentID: 37, documentPath: "saved.psd" });
+    if (returnedProfile === "sRGB IEC61966-2.1") {
+      const result = await capture;
+      assert.strictEqual(result.metadata.sourceDocumentPath, "", "a converted read uses Photoshop's target profile");
+    } else {
+      await assert.rejects(capture, /RGB 色彩配置/);
+    }
+    assert.strictEqual(reads, 1);
+  }
+  Object.assign(profileDocument, { mode: "RGB", colorProfileType: "working" });
   photoshopMock.imaging.getPixels = originalGetPixels;
   for (const stage of ["getPixels", "getData"]) {
     const failure = Object.assign(new Error("无法使用画笔工具，^0。"), { number: 1000 });
     let disposed = false;
     photoshopMock.imaging.getPixels = async () => {
       if (stage === "getPixels") throw failure;
-      return { imageData: { colorSpace: "RGB", pixelFormat: "RGB", components: 3, componentSize: 8,
+      return { imageData: { colorSpace: "RGB", colorProfile: "sRGB", pixelFormat: "RGB", components: 3, componentSize: 8,
         async getData() { throw failure; }, dispose() { disposed = true; } } };
     };
-    await assert.rejects(sandbox.captureCompositeForFrameRead({}, {}), (error) =>
+    await assert.rejects(sandbox.captureCompositeForFrameRead({}, { documentID: 37 }), (error) =>
       error === failure && error.okRecordCaptureStage === stage && error.number === 1000);
     assert.strictEqual(disposed, stage === "getData");
   }

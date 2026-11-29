@@ -40,7 +40,11 @@ $testArgs = $commonArgs + @(
     $testSource,
     (Join-Path $repoRoot "native\src\export_runner.cpp"),
     (Join-Path $repoRoot "native\src\export_progress.cpp"),
-    (Join-Path $repoRoot "native\src\storage_recovery.cpp")
+    (Join-Path $repoRoot "native\src\storage_recovery.cpp"),
+    (Join-Path $repoRoot "native\src\export_color_frames.cpp"),
+    (Join-Path $repoRoot "native\src\rgb_icc_profile.cpp"),
+    (Join-Path $repoRoot "native\src\wic_frame_io.cpp"),
+    "mscms.lib", "shell32.lib", "uuid.lib", "windowscodecs.lib", "ole32.lib"
 )
 if ($vcvars) {
     $fakeQuoted = $fakeArgs | ForEach-Object { Quote-CmdArg $_ }
