@@ -10,7 +10,7 @@ It does not continuously record your screen. Instead, it saves snapshots of the 
 
 Download the `.ccx` installer from GitHub Releases:
 
-[Win OK-Record v1.1.2](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.2)
+[Win OK-Record v1.1.3](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.3)
 
 User guide with screenshots: [OK-Record User Guide](https://xbadbrushx.github.io/OK-Record/)
 
@@ -25,10 +25,11 @@ The current public package is a Windows test build. The release page provides tw
 
 The author currently does not have a macOS development environment and cannot deploy or test the macOS version. macOS users need to download the source code and adapt, build, and test it themselves.
 
-## What's New in v1.1.2
+## What's New in v1.1.3
 
-- Step PNGs preserve the RGB artwork’s color profile and transparency. Export sRGB and P3 recordings directly to a Rec.709 MP4 for sharing, with transparent areas shown on white.
-- Fixed shortened videos after a canvas resize, distorted portrait images on export, and failed exports from folders with `%` in their names.
+- The save-folder button prompts you to open or save a local PSD/PSB when the current document cannot be used. Folder actions explain why a selection or open failed.
+- The Windows addon links the Microsoft C++ runtime statically, reducing installation dependencies.
+
 
 ## Features
 

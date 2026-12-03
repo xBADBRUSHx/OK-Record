@@ -38,7 +38,7 @@ for (const blockedCase of [
   const context = recordingContext.createRecordingContext(blockedCase);
   assert.strictEqual(context.ok, false, `${blockedCase.label} must not create a recording context`);
   assert.strictEqual(context.reason, blockedCase.expectedReason, `${blockedCase.label} must retain its specific context failure reason`);
-  assert.strictEqual(context.message, recordingContext.UNSAVED_DOCUMENT_RECORDING_MESSAGE);
+  assert.strictEqual(context.message, recordingContext.LOCAL_PROJECT_DOCUMENT_REQUIRED_MESSAGE);
 }
 
 const manualContext = recordingContext.createRecordingContext({

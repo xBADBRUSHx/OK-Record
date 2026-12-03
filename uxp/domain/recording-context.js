@@ -2,7 +2,7 @@
 
 const pathPolicy = require("./path-policy");
 
-const UNSAVED_DOCUMENT_RECORDING_MESSAGE = "开始录制前请先保存 Photoshop 文档为本地 PSD/PSB 文件。保存后重新点击开始录制。";
+const LOCAL_PROJECT_DOCUMENT_REQUIRED_MESSAGE = "请先保存 Photoshop 文档为本地 PSD/PSB 文件，或打开已有的本地 PSD/PSB 文件，然后重试。";
 const DOCUMENT_CONTEXT_CHANGED_MESSAGE = "当前 Photoshop 文档已经变化，录制已停止。请切回开始录制时的本地 PSD/PSB 文档后再继续。";
 const DOCUMENT_CONTEXT_UNAVAILABLE_MESSAGE = "当前 Photoshop 文档暂时不可用，录制已停止。请确认录制文档仍然打开并处于活动状态后再继续。";
 const SUPPORTED_DOCUMENT_EXTENSIONS = Object.freeze([".psd", ".psb"]);
@@ -55,7 +55,7 @@ function createDocumentIdentity(input = {}) {
     return {
       ok: false,
       reason: "no-active-document",
-      message: UNSAVED_DOCUMENT_RECORDING_MESSAGE,
+      message: LOCAL_PROJECT_DOCUMENT_REQUIRED_MESSAGE,
       documentPath: "",
       documentKey: "",
       documentId: "",
@@ -65,7 +65,7 @@ function createDocumentIdentity(input = {}) {
     return {
       ok: false,
       reason: "local-psd-psb-required",
-      message: UNSAVED_DOCUMENT_RECORDING_MESSAGE,
+      message: LOCAL_PROJECT_DOCUMENT_REQUIRED_MESSAGE,
       documentPath,
       documentKey: "",
       documentId,
@@ -102,7 +102,7 @@ function createRecordingContext(input = {}) {
       ...identity,
       ok: false,
       reason: "recording-output-dir-unresolved",
-      message: UNSAVED_DOCUMENT_RECORDING_MESSAGE,
+      message: LOCAL_PROJECT_DOCUMENT_REQUIRED_MESSAGE,
     };
   }
 
@@ -236,7 +236,7 @@ module.exports = {
   DOCUMENT_CONTEXT_UNAVAILABLE_MESSAGE,
   RECORDING_CONTINUITY_STATES,
   SUPPORTED_DOCUMENT_EXTENSIONS,
-  UNSAVED_DOCUMENT_RECORDING_MESSAGE,
+  LOCAL_PROJECT_DOCUMENT_REQUIRED_MESSAGE,
   applyRecordingContextToSession,
   classifyRecordingContinuity,
   createDocumentIdentity,

@@ -104,12 +104,11 @@ const CLEAR_RECORDING_PANEL_MENU_ID = "clearRecordingTimeline";
 const UPDATE_MANIFEST_SCHEMA = "ok-record.update-manifest.v1";
 const UPDATE_MANIFEST_URL = "https://xbadbrushx.github.io/OK-Record/update.json";
 const UPDATE_RELEASES_URL_PREFIX = "https://github.com/xBADBRUSHx/OK-Record/releases/";
-const DEFAULT_UPDATE_RELEASE_PAGE_URL = "https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.5";
+const DEFAULT_UPDATE_RELEASE_PAGE_URL = `${UPDATE_RELEASES_URL_PREFIX}latest`;
 const RECORDING_TIMELINE_ID = "Timeline";
 const STEP_FRAME_FILENAME_PREFIX = "step_";
 const STEP_FRAME_INDEX_DIGITS = 3;
 const DEFAULT_CAPTURE_ONLY_WHEN_CHANGED = settingsModel.DEFAULT_CAPTURE_ONLY_WHEN_CHANGED;
-const UNSAVED_DOCUMENT_RECORDING_MESSAGE = recordingContext.UNSAVED_DOCUMENT_RECORDING_MESSAGE;
 const STANDARD_SRGB_PROFILE = "sRGB IEC61966-2.1";
 const DOCUMENT_CONTEXT_CHANGED_MESSAGE = recordingContext.DOCUMENT_CONTEXT_CHANGED_MESSAGE;
 const DOCUMENT_CONTEXT_UNAVAILABLE_MESSAGE = recordingContext.DOCUMENT_CONTEXT_UNAVAILABLE_MESSAGE;
@@ -1232,15 +1231,15 @@ function showExportSuccessDialog(outputPath) {
   try {
     const dialog = panelView.createExportSuccessDialog();
     exportSuccessDialog = dialog;
-    dialog.result.then(async (action) => {
+    dialog.result.then((action) => {
       if (disposed || action !== "open") {
         return;
       }
-      await openExportFolder(getNativeDirname(outputPath));
+      return openOutputFolder("导出目录", () => getNativeDirname(outputPath));
     }).catch((error) => {
       if (!disposed) {
-        showAlertNotice("打开导出目录失败", [formatError(error)]);
-        console.log("[OK-Record] export completion action failed:", error);
+        showAlertNotice("视频已导出，但完成提示无法打开", [formatError(error)]);
+        console.log("[OK-Record] export completion dialog failed:", error);
       }
     }).finally(() => {
       if (exportSuccessDialog === dialog) {
@@ -1253,29 +1252,29 @@ function showExportSuccessDialog(outputPath) {
   }
 }
 
-async function openExportFolder(folderPath) {
+async function openOutputFolder(label, resolveFolderPath) {
   try {
     if (isRecorderBusy()) {
       throw new Error(`录制器忙碌：${formatRecorderState(recorderState.state)}`);
     }
-    const targetFolderPath = folderPath || getExportFolderPath();
+    const targetFolderPath = await resolveFolderPath();
     const shell = uxp.shell;
     if (!shell || typeof shell.openPath !== "function") {
       throw new Error("UXP shell.openPath 不可用");
     }
 
-    const result = await shell.openPath(targetFolderPath, "打开 OK-Record 导出目录。");
+    const result = await shell.openPath(targetFolderPath, `打开 OK-Record ${label}。`);
     if (result) {
       throw new Error(result);
     }
 
     setRecorderState({ lastError: "" });
   } catch (error) {
-    setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus("打开导出目录失败"));
+    const errorText = formatError(error);
+    setRecorderState({ lastError: errorText });
     updateControlState();
-    console.log("[OK-Record] open export folder failed:", error);
-    throw error;
+    showAlertNotice(`打开${label}失败`, [errorText]);
+    console.log(`[OK-Record] open output folder failed (${label}):`, error);
   }
 }
 
@@ -1647,64 +1646,11 @@ async function chooseProjectOutputDir() {
     await restoreStepFrameState();
     return nativePath;
   } catch (error) {
-    setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus("设置 OK-Record 保存目录失败"));
+    const errorText = formatError(error);
+    setRecorderState({ lastError: errorText });
     updateControlState();
+    showAlertNotice("设置 OK-Record 保存目录失败", [errorText]);
     console.log("[OK-Record] choose project output dir failed:", error);
-    throw error;
-  }
-}
-
-async function openFrameOutputDir() {
-  try {
-    if (isRecorderBusy()) {
-      throw new Error(`录制器忙碌：${formatRecorderState(recorderState.state)}`);
-    }
-
-    const folderPath = await getRecordingsRootDirNativePath();
-    const shell = uxp.shell;
-    if (!shell || typeof shell.openPath !== "function") {
-      throw new Error("UXP shell.openPath 不可用");
-    }
-
-    const result = await shell.openPath(folderPath, "打开 OK-Record 序列帧目录。");
-    if (result) {
-      throw new Error(result);
-    }
-
-    setRecorderState({ lastError: "" });
-  } catch (error) {
-    setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus("打开序列帧目录失败"));
-    updateControlState();
-    console.log("[OK-Record] open frame output dir failed:", error);
-    throw error;
-  }
-}
-
-async function openStepOutputDir() {
-  try {
-    if (isRecorderBusy()) {
-      throw new Error(`录制器忙碌：${formatRecorderState(recorderState.state)}`);
-    }
-
-    const folderPath = await getStepOutputDirNativePath();
-    const shell = uxp.shell;
-    if (!shell || typeof shell.openPath !== "function") {
-      throw new Error("UXP shell.openPath 不可用");
-    }
-
-    const result = await shell.openPath(folderPath, "打开 OK-Record 步骤图目录。");
-    if (result) {
-      throw new Error(result);
-    }
-
-    setRecorderState({ lastError: "" });
-  } catch (error) {
-    setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus("打开步骤图目录失败"));
-    updateControlState();
-    console.log("[OK-Record] open step output dir failed:", error);
     throw error;
   }
 }
@@ -1743,10 +1689,10 @@ async function chooseExportSequenceDir() {
     setStatus(formatRecorderStatus(`导出源已更新：${resolvedSource.kind === "timeline" ? "录制时间线" : "图片序列"}，${scan.frameCount} 张`));
     return resolvedSource.selectedPath;
   } catch (error) {
-    setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus(`选择导出源失败：${formatError(error)}`));
+    const errorText = formatError(error);
+    setRecorderState({ lastError: errorText });
     updateControlState();
-    showExportNotice("选择导出源失败", [formatError(error)], "error");
+    showBlockingNotice("选择导出源失败", [errorText], "error");
     console.log("[OK-Record] choose export sequence dir failed:", error);
     throw error;
   }
@@ -4441,8 +4387,8 @@ function renderPanel() {
       onExportProfileChange: handleExportProfileChange,
       onPaintingTimerTimeoutChange: handlePaintingTimerTimeoutChange,
       onChooseProjectOutputDir: () => chooseProjectOutputDir(),
-      onOpenFrameOutputDir: () => openFrameOutputDir(),
-      onOpenStepOutputDir: () => openStepOutputDir(),
+      onOpenFrameOutputDir: () => openOutputFolder("序列帧目录", getRecordingsRootDirNativePath),
+      onOpenStepOutputDir: () => openOutputFolder("步骤图目录", getStepOutputDirNativePath),
       onClearRecordingTimeline: () => clearRecordingTimeline(),
       onToggleRecording: toggleRecording,
       onCaptureNow: () => captureNow(),
@@ -4450,7 +4396,7 @@ function renderPanel() {
       onChooseExportSequenceDir: () => chooseExportSequenceDir(),
       onUseCurrentRecordingTimeline: () => useCurrentRecordingTimeline(),
       onExportSession: () => exportSession(),
-      onOpenExportFolder: () => openExportFolder(),
+      onOpenExportFolder: () => openOutputFolder("导出目录", getExportFolderPath),
       onOpenLocalDocumentation: () => openLocalDocumentation(),
       onHideExportNotice: () => hideExportNotice(),
       onShowUpdateDialog: () => showUpdateDownloadDialog(),

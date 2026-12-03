@@ -10,7 +10,7 @@ OK-Record 是一个 Photoshop 延时录制面板，用来把长时间绘画过�
 
 普通用户请从 GitHub Releases 下载 `.ccx` 安装文件：
 
-[Win OK-Record v1.1.2](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.2)
+[Win OK-Record v1.1.3](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.3)
 
 图文使用说明：[OK-Record 使用说明](https://xbadbrushx.github.io/OK-Record/)
 
@@ -25,10 +25,11 @@ OK-Record 是一个 Photoshop 延时录制面板，用来把长时间绘画过�
 
 作者目前没有 macOS 开发环境，无法部署和测试 macOS 版本。macOS 用户需要下载源代码自行适配、构建和测试。
 
-## v1.1.2 更新
+## v1.1.3 更新
 
-- 步骤 PNG 保留 RGB 画稿的色彩配置和透明度。sRGB 和 P3 录制都可直接导出为适合分享的 Rec.709 MP4，视频里的透明区域显示为白色。
-- 修正录制中途调整画布尺寸后视频变短、部分竖图导出变形，以及目录名含 `%` 时导出失败的问题。
+- 未打开本地 PSD/PSB 时，指定保存目录会提示先打开或保存本地文件。选择或打开目录失败时会显示具体原因。
+- Windows 原生组件改为静态链接 Microsoft C++ 运行库，减少安装依赖。
+
 
 ## 主要功能
 

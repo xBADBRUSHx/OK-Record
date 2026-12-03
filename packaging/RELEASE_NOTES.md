@@ -1,5 +1,25 @@
 # OK-Record Release Notes
 
+## OK-Record v1.1.3 - 2026-12-03
+
+### 中文
+
+Windows 安装包支持 Photoshop 2023 24.4.0 或更高版本。
+
+- 指定保存目录时，如果当前文档不符合条件，面板会提示先打开或保存为本地 PSD/PSB。
+- 选择或打开目录失败时会显示具体原因。
+- 面板菜单的下载页会指向最新公开版本。
+- Windows 原生组件改为静态链接 Microsoft C++ 运行库，减少安装依赖。
+
+### English
+
+The Windows installers support Photoshop 2023 24.4.0 or newer.
+
+- The save-folder button prompts you to open or save a local PSD/PSB when the current document cannot be used.
+- Folder actions explain why a selection or open failed.
+- The panel menu links to the latest public release.
+- The Windows addon links the Microsoft C++ runtime statically, reducing installation dependencies.
+
 ## OK-Record v1.1.2 - 2026-11-30
 
 ### 中文

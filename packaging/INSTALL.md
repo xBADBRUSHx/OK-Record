@@ -22,6 +22,8 @@ The build writes files under `dist/`:
 
 Local verification runs by default. Do not publish a package built with `-SkipVerify` as a user release.
 
+The Windows x64 Release addon builds the SDK utility and addon sources with the static MSVC runtime. The host owns its buffers and handles, which the addon uses through the SDK interface. Check the packaged addon for dynamic MSVC runtime imports.
+
 To build the no-setup package with bundled FFmpeg:
 
 ```powershell

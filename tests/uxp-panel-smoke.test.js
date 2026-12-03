@@ -314,6 +314,9 @@ async function run() {
   let exportCompletionGate = null;
   let stepWriteGate = null;
   let openPathFailure = null;
+  let openPathResult = "";
+  let folderPickerCalls = 0;
+  let folderPickerFailure = null;
   let hostModalFailureCount = 0;
   let closeRecordingDocumentAfterNextContinuityCheck = false;
   let switchDocumentDuringPixelRead = null;
@@ -378,6 +381,8 @@ async function run() {
           };
         },
         async getFolder() {
+          folderPickerCalls += 1;
+          if (folderPickerFailure) throw folderPickerFailure;
           return folderSelections.shift() || null;
         },
         getNativePath(entry) {
@@ -389,6 +394,7 @@ async function run() {
       async openPath(targetPath, message) {
         openPathCalls.push({ openPath: targetPath, message });
         if (openPathFailure) throw openPathFailure;
+        return openPathResult;
       },
       async openExternal(url, message) {
         openExternalCalls.push({ url, message });
@@ -835,8 +841,8 @@ async function run() {
   assert.strictEqual(openExternalCalls.length, 1, "download-page flyout menu must open one external URL");
   assert.strictEqual(
     openExternalCalls[0].url,
-    "https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.0.5",
-    "download-page flyout menu must open the current public release before a newer manifest is fetched",
+    "https://github.com/xBADBRUSHx/OK-Record/releases/latest",
+    "download-page flyout menu must reach the latest release even before the update manifest loads",
   );
 
   while (timers.length > 0) {
@@ -856,6 +862,20 @@ async function run() {
   const directoryRows = document.querySelectorAll(".ok-record-directory-row");
   const chooseProjectOutputDirButton = directoryRows[0] && directoryRows[0].querySelector("sp-button");
   const clearRecordingButton = document.querySelector(".ok-record-danger-button");
+  const findPanelButton = (label) => {
+    const currentPanel = document.querySelector(".ok-record-panel");
+    const button = Array.from(currentPanel.querySelectorAll("sp-button")).find((item) => item.textContent === label);
+    assert(button, `the panel must render ${label}`);
+    return button;
+  };
+  async function expectButtonAlert(button, title, detail) {
+    const before = alertMessages.length;
+    button.dispatchEvent(new MockEvent("click"));
+    await flushMicrotasks();
+    assert.strictEqual(alertMessages.length, before + 1, `${title} must appear exactly once`);
+    assert(alertMessages[before].includes(title), `alert must identify ${title}`);
+    assert(alertMessages[before].includes(detail), `${title} must describe the cause`);
+  }
   assert(recordingButton, "recording status button must render");
   assert(manualStepButton, "manual step button must render");
   assert(exportButton, "export status button must render");
@@ -987,6 +1007,33 @@ async function run() {
   assert(alertMessages[0].includes("请先保存 Photoshop 文档为本地 PSD/PSB 文件"), "unsaved recording failure alert must include the saved-document guidance");
   photoshopMock.app.activeDocument.path = savedDocumentPath;
 
+  const savedProjectDocument = photoshopMock.app.activeDocument;
+  const pickerCallsBeforeInvalidDocuments = folderPickerCalls;
+  const writesBeforeFolderErrors = panelSettingsWrites.length;
+  const outputDirBeforeFolderErrors = sandbox.createCurrentRecordingContext().outputDir;
+  for (const invalidDocument of [
+    null,
+    { ...savedProjectDocument, path: "" },
+    { ...savedProjectDocument, path: path.join(repoRoot, "tests", "out", "reference.png") },
+    { ...savedProjectDocument, cloudDocument: true },
+  ]) {
+    photoshopMock.app.activeDocument = invalidDocument;
+    await expectButtonAlert(chooseProjectOutputDirButton, "设置 OK-Record 保存目录失败", "本地 PSD/PSB");
+  }
+  photoshopMock.app.activeDocument = savedProjectDocument;
+  assert.strictEqual(folderPickerCalls, pickerCallsBeforeInvalidDocuments, "invalid documents must be rejected before opening a picker");
+  const alertsBeforeCancel = alertMessages.length;
+  chooseProjectOutputDirButton.dispatchEvent(new MockEvent("click"));
+  await flushMicrotasks();
+  assert.strictEqual(folderPickerCalls, pickerCallsBeforeInvalidDocuments + 1, "a valid document must open the folder picker");
+  assert.strictEqual(alertMessages.length, alertsBeforeCancel, "canceling the picker must be silent");
+
+  folderPickerFailure = new Error("folder picker unavailable");
+  await expectButtonAlert(chooseProjectOutputDirButton, "设置 OK-Record 保存目录失败", "folder picker unavailable");
+  folderPickerFailure = null;
+  assert.strictEqual(panelSettingsWrites.length, writesBeforeFolderErrors, "canceling or failing to select a folder must not write settings");
+  assert.strictEqual(sandbox.createCurrentRecordingContext().outputDir, outputDirBeforeFolderErrors, "folder selection errors must preserve the project binding");
+
   entrypoints.panels.okRecordPanel.invokeMenu("clearRecordingTimeline");
   await waitForCondition(() => addonCalls.clearRecording === 1, "panel flyout menu must clear sequence frames after confirmation");
   assert.strictEqual(writeFrameCount, 0, "clear menu action must not start recording");
@@ -1005,6 +1052,18 @@ async function run() {
   });
   chooseProjectOutputDirButton.dispatchEvent(new MockEvent("click"));
   await waitForCondition(() => folderSelections.length === 0, "manual OK-Record project folder picker must be consumed");
+
+  openPathResult = "folder unavailable";
+  for (const [label, relativePath] of [
+    ["打开序列帧目录", "延时录制_Recordings"],
+    ["打开步骤图目录", "步骤图_Steps"],
+  ]) {
+    const before = openPathCalls.length;
+    await expectButtonAlert(findPanelButton(label), `${label}失败`, openPathResult);
+    assert.strictEqual(openPathCalls.length, before + 1);
+    assert.strictEqual(openPathCalls[before].openPath, path.join(manualProjectOutputDir, relativePath));
+  }
+  openPathResult = "";
 
   photoshopMock.app.activeDocument.saved = false;
   recordingButton.dispatchEvent(new MockEvent("click", { altKey: true, ctrlKey: true, shiftKey: true }));
@@ -1450,7 +1509,7 @@ async function run() {
   inspectionOverride = { kind: "ambiguous", reason: "invalid sidecar" };
   const beforeAmbiguousScans = addonCalls.scanRecordings + addonCalls.scanSequence;
   folderSelections.push({ isFolder: true, name: "damaged-project", nativePath: path.join(repoRoot, "tests", "out", "damaged-project") });
-  await assert.rejects(sandbox.chooseExportSequenceDir(), /元数据无法确认/);
+  await expectButtonAlert(findPanelButton("选择序列帧目录"), "选择导出源失败", "元数据无法确认");
   assert.strictEqual(addonCalls.scanRecordings + addonCalls.scanSequence, beforeAmbiguousScans, "ambiguous project data must not be scanned or recovered");
   assert.strictEqual(sandbox.getExportFolderPath(), path.join(ordinarySequence, "exports"), "failed selection must keep the previous valid source");
 
@@ -1648,14 +1707,17 @@ async function run() {
   assert.strictEqual(document.querySelector(".ok-record-export-progress-track").getAttribute("aria-valuenow"), "100");
   assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "导出完成", "completion details remain visible after panel remount");
 
+  openPathResult = "export folder unavailable";
+  await expectButtonAlert(findPanelButton("打开导出目录"), "打开导出目录失败", openPathResult);
+  assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "导出完成", "panel directory errors must keep completion details visible");
+  openPathResult = "";
+
   sandbox.setRecorderState({ exportSourceDir: path.join(repoRoot, "tests", "out", "different-images") });
   openPathFailure = new Error("folder open failed");
-  document.querySelector(".ok-record-export-success-open").dispatchEvent(new MockEvent("click"));
-  await flushMicrotasks();
+  await expectButtonAlert(document.querySelector(".ok-record-export-success-open"), "打开导出目录失败", openPathFailure.message);
   assert.strictEqual(openPathCalls[openPathCalls.length - 1].openPath, path.dirname(completedLiveExport.outputPath), "dialog Open must use the published output path even after source selection changes");
   assert.strictEqual(sandbox.getExportButtonViewState().labelText, "导出视频（成功）", "folder errors must not reclassify the completed export");
   assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "导出完成", "folder errors must keep the completion details visible");
-  assert(alertMessages[alertMessages.length - 1].includes("打开导出目录失败"), "folder errors must be reported separately");
   openPathFailure = null;
   sandbox.setRecorderState({ exportSourceDir: "", exportSourceKind: "", exportSourceFrameCount: 0 });
 

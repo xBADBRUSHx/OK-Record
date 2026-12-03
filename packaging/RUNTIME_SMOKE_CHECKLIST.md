@@ -32,6 +32,8 @@ Run this checklist in Photoshop after loading or installing the release package.
 
 ## Capture And Storage
 
+- [ ] Click `指定 OK-Record 保存目录` with a PNG or unsaved document active and confirm the local PSD/PSB prompt. Open a saved local PSD/PSB, open the picker, cancel, and confirm the project folder is unchanged.
+- [ ] Try opening a missing output folder and confirm the alert explains the failure while existing export details remain visible.
 - [ ] Open a saved local PSD/PSB and clear any manual sequence-frame output root.
 - [ ] Start recording with a 1 second interval and confirm the first frame is written below the document folder.
 - [ ] Confirm frames are written under `延时录制_Recordings/frames/`.

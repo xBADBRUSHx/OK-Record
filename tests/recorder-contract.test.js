@@ -421,17 +421,9 @@ const chooseExportSequenceDirBody = uxpMain.slice(
   uxpMain.indexOf("async function chooseExportSequenceDir"),
   uxpMain.indexOf("function useCurrentRecordingTimeline"),
 );
-const openExportFolderBody = uxpMain.slice(
-  uxpMain.indexOf("async function openExportFolder"),
+const openOutputFolderBody = uxpMain.slice(
+  uxpMain.indexOf("async function openOutputFolder"),
   uxpMain.indexOf("async function getLocalDocumentationPath"),
-);
-const openFrameOutputDirBody = uxpMain.slice(
-  uxpMain.indexOf("async function openFrameOutputDir"),
-  uxpMain.indexOf("async function openStepOutputDir"),
-);
-const openStepOutputDirBody = uxpMain.slice(
-  uxpMain.indexOf("async function openStepOutputDir"),
-  uxpMain.indexOf("async function chooseExportSequenceDir"),
 );
 assert(uxpMain.includes("stepFrameCount"), "UXP manual sampling must track the step image count");
 assert(uxpMain.includes("nativeBridge.exportSequence"), "UXP export must support a selected image-sequence directory through the native bridge");
@@ -440,14 +432,14 @@ assert(uxpMain.includes('require("./domain/path-policy")'), "UXP path rules must
 assert(uxpMain.includes('require("./domain/recording-context")'), "UXP recording document identity rules must route through the recording-context domain");
 assert(uxpMain.includes("function getRecordingsRootDirNativePath"), "UXP must expose one helper for the actual recordings root path");
 assert(uxpMain.includes("requireCurrentRecordingContext().recordingsRootDir"), "UXP recordings root helper must derive from the current recording context");
-assert(openFrameOutputDirBody.includes("await getRecordingsRootDirNativePath()"), "UXP open sequence-frame directory button must open the actual recordings root");
 assert(!uxpMain.includes("async function chooseStepOutputDir"), "UXP must not expose an independent step-image directory picker");
-assert(openStepOutputDirBody.includes("await getStepOutputDirNativePath()"), "UXP open step directory button must open the resolved Steps child directory");
-for (const openFolderBody of [openExportFolderBody, openFrameOutputDirBody, openStepOutputDirBody]) {
-  const successBody = openFolderBody.slice(openFolderBody.indexOf("const result = await shell.openPath"), openFolderBody.indexOf("} catch"));
-  assert(!successBody.includes("setStatus("), "folder open success paths must not update panel status after shell.openPath returns");
-  assert(!successBody.includes("updateControlState()"), "folder open success paths must not rerender controls after shell.openPath returns");
-}
+const folderOpenSuccessBody = openOutputFolderBody.slice(
+  openOutputFolderBody.indexOf("const result = await shell.openPath"),
+  openOutputFolderBody.indexOf("} catch"),
+);
+assert(folderOpenSuccessBody.includes("await shell.openPath"), "output folders must open through the UXP shell");
+assert(!folderOpenSuccessBody.includes("setStatus("), "successful opens must not update panel status when focus leaves Photoshop");
+assert(!folderOpenSuccessBody.includes("updateControlState()"), "successful opens must not rerender controls when focus leaves Photoshop");
 const recorderOutputDirBody = uxpMain.slice(
   uxpMain.indexOf("async function getRecorderOutputDirNativePath"),
   uxpMain.indexOf("async function getStepOutputDirNativePath"),
