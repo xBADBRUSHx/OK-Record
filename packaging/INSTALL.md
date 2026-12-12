@@ -1,7 +1,7 @@
 # OK-Record Install And Package Notes
 
 OK-Record is distributed as two GitHub Release `.ccx` installers and one local user-package `.zip` that contains both installers plus the local user guide.
-The user-package `README.txt` is user-facing only; do not include internal release/upload policy notes in it.
+The local ZIP includes `packaging/USER_PACKAGE_README.txt` as `README.txt`. Keep it focused on installation and help.
 
 ## Build On Windows
 
@@ -45,7 +45,9 @@ After both `.ccx` installers exist, build the local user package:
 .\packaging\build-user-package.ps1
 ```
 
-The user-package builder reads both `.ccx` manifests, requires the same plugin identity and version, checks the lightweight and bundled FFmpeg payloads, and names the ZIP from that verified installer version. `docs/update.json` only advertises an already published version; it does not name local packages.
+The builder checks each installer against its release manifest, verifies the file hashes and compares the shared files byte for byte by SHA-256. The addon, scripts, help and images must agree even when the installers have the same version or Git commit. Only the release manifest and bundled FFmpeg files may differ. Build both variants from the same checkout and native binary.
+
+The ZIP takes its version, guide and guide images from the verified installers. A later change to the checkout’s documentation or `docs/update.json` cannot change those files. The update feed only advertises published versions.
 
 The user package is local distribution material. Do not upload the user-package `.zip` to GitHub Releases; upload the two `.ccx` installers directly.
 
@@ -111,7 +113,17 @@ After loading or installing the package, compare the installed payload against t
 
 Release readiness still depends on a real Photoshop smoke test.
 
-For an explicitly versioned local test candidate, Windows `build-release.ps1 -PackageVersion <version>` and macOS `build-release-mac.sh` with `PACKAGE_VERSION` write that version into the staged plugin manifest before computing payload hashes. They do not change `uxp/manifest.json` or the public `docs/update.json`. Inspect the CCX manifest and release manifest together; the version must agree before installation testing. Both builders use `release-package.js` to validate package names and require one named directory immediately under the output's `release` directory before recursive cleanup.
+## Trial builds and output safety
+
+Set `-PackageVersion <version>` on Windows or `--package-version <version>` on macOS for a local trial. Both builders update the staged manifest before computing hashes and leave `uxp/manifest.json` and `docs/update.json` unchanged. Check the CCX and release manifest versions together before testing.
+
+The builders stage outputs on the destination volume. After the checks pass, they replace only the selected package and its associated files. If a replacement fails, the builder attempts to restore the previous files. A rollback error reports the backup directory to retain for recovery. Use a distinct name or output root to keep a successful earlier build.
+
+## Local macOS test diagnostics
+
+Run `bash tools/collect-mac-diagnostics.sh --verify-log mac-verify.log --package-log mac-package.log --output-root "/path/to/output"` on a Mac with Node.js. The output root is the parent of `延时录制_Recordings`. All inputs are optional. Use `--extra-log` for additional logs, `--dist-root` for a custom build directory and `--out-root` to change the report destination.
+
+The local `.tar.gz` contains only `report.json`. It lists tool versions, architecture, SDK configuration status, release versions and error counts or flags. It checks the last 64 KiB of up to 16 selected text logs and the four newest export logs or progress files. It omits raw text, paths, filenames and artwork. Missing or skipped logs can hide an older error. Inspect the report locally and share only relevant details. Nothing is uploaded.
 
 ## Standalone Windows Customer Diagnostics
 
@@ -128,7 +140,7 @@ Customer flow: fully extract the tool, open the affected Photoshop, double-click
 
 The collector uses current-user UXP payload roots, shared External/current-user External roots, and detected Photoshop Plug-ins directories. It discovers the exact manifest ID `com.badbrush.okrecord`, never edits `PluginsInfo`, and queries UPIA only with `/list all`. It scans at most 500 directories/root, depth 4, checking a five-second budget between directory reads. Hashing allows 32 MiB/file, 64 MiB/plugin and checks a five-second budget between hashes; individual local file-system calls are not preempted. Network/reparse reads are excluded. UPIA has a combined process/pipe deadline of 15 seconds and a 64 KiB limit per output stream. Missing paths, access failures, mismatches and skipped hashes remain visible in the report.
 
-Logs are limited to the two newest `UXPLogs_*.log` files across `%APPDATA%/Adobe/Adobe Photoshop <year>/Logs` (including CC year folders). Only the final 256 KiB/file is inspected and at most 100 matching lines/file, 2,000 characters/line, are kept. No context lines or unrelated raw logs are copied. Recent-file selection may miss an older or parallel-host failure. Public v1.0.5 has no dedicated persistent sampling-error log: a generated ZIP is not a guarantee of the Code 1000 cause. Registration and disk presence also do not prove Photoshop loaded the panel.
+Logs are limited to the two newest `UXPLogs_*.log` files across `%APPDATA%/Adobe/Adobe Photoshop <year>/Logs` (including CC year folders). Only the final 256 KiB/file is inspected and at most 100 matching lines/file, 2,000 characters/line, are kept. No context lines or unrelated raw logs are copied. Recent-file selection may miss an older or parallel-host failure. A report may lack enough evidence to explain Code 1000. Registration and disk presence also do not prove Photoshop loaded the panel.
 
 The report entries are `report.txt`, `environment.json`, `plugins.json`, `registration.txt`, `adobe-log-excerpts.txt`, `collection-notes.txt`, and `capture-failures.json`. They contain versions, installation paths, file hashes and relevant excerpts. No artwork, recording data, plugin settings, account database or full environment dump is included. Common profile paths/email/token patterns are masked; this is not complete anonymization of custom paths or free text. The customer can inspect the ZIP before sending. Installed release-manifest hashes are consistency evidence, not independent release authentication.
 
@@ -136,4 +148,4 @@ For automated local validation, `Collect-Diagnostics.ps1 -NonInteractive -Output
 
 Adobe references: [UPIA list command](https://helpx.adobe.com/creative-cloud/apps/integration-with-other-apps/manage-plugins/list-plugins-using-upia-tool.html), [UXP installation](https://developer.adobe.com/uxp/guides/how-to/distribution/install/), [Photoshop log location confirmed by Adobe staff](https://forums.creativeclouddeveloper.com/t/where-are-uxp-logs-stored/5925).
 
-Diagnostic tool 1.1.0 also collects the fixed `capture-failure.json` from this plugin's PHSP External/Developer PluginData directories (64 KiB limit, schema checked, same redaction). The review-fixes candidate persists the latest fatal scheduled or manual capture, including its actual target width and failure phase; public 1.0.5 does not. A missing record does not prove there was no failure.
+Diagnostic tool 1.1.0 also collects the fixed `capture-failure.json` from this plugin's PHSP External/Developer PluginData directories (64 KiB limit, schema checked, same redaction). Plugin builds with capture failure logging persist the latest fatal scheduled or manual capture, including its target width and failure phase. A missing record does not prove there was no failure.

@@ -185,6 +185,15 @@ assert.strictEqual(contract.stepFrame.storageFormat, "png");
 assert.strictEqual(contract.stepFrame.extension, ".png");
 assert.strictEqual(contract.scan.schema, "ok-record.scan-result.v1");
 assert.strictEqual(contract.scan.sequenceSchema, "ok-record.sequence-scan-result.v1");
+assert.strictEqual(contract.frame.recordingBitsPerChannel, 8);
+for (const name of [contract.frame.documentExtensionField, contract.scan.exportsDirField, contract.scan.hasDocumentSiblingField]) {
+  assert(nativeModule.includes(name) && uxpMain.includes(name), name);
+}
+assert.strictEqual(contract.scan.stepSchema, "ok-record.step-scan-result.v1");
+assert(nativeModule.includes(contract.scan.stepSchema));
+for (const field of ["inputFrameQualityPresetField", "aspectRatioKeyField", "aspectExcludedFrameCountField", "encodedFrameCountField", "actualDurationSecondsField"]) {
+  assert(nativeModule.includes('"' + contract.export[field] + '"'), field);
+}
 assert.strictEqual(contract.scan.firstFrameMetadataField, "firstFrameMetadataJson");
 assert.strictEqual(contract.scan.exportFrameMetadataConsistentField, "exportFrameMetadataConsistent");
 assert.strictEqual(contract.scan.contiguousFramesField, "contiguousFrames");
@@ -296,8 +305,6 @@ assert(!uxpMain.includes("ok-record-title"), "UXP panel must not render a redund
 assert(!uxpMain.includes("测试 Native"), "UXP panel must not expose the retired Native test button");
 assert(!uxpMain.includes("捕获探测"), "UXP panel must not expose the retired Capture Probe button");
 
-assert(uxpMain.includes("pauseRecording"), "UXP panel must implement Pause Recording");
-assert(uxpMain.includes("resumeRecording"), "UXP panel must implement Resume Recording");
 assert(uxpMain.includes("暂停录制"), "UXP panel must still expose Pause Recording");
 assert(uxpMain.includes("继续录制"), "UXP panel must still expose Resume Recording");
 assert(uxpMain.includes("停止"), "UXP panel must expose Stop");
@@ -313,7 +320,6 @@ assert(paintingTimerModule.includes("ended: Boolean(state.ended)"), "painting ti
 assert(paintingTimerModule.includes("ended: normalized.ended"), "painting timer domain must persist ended state");
 assert(uxpMain.includes('event && event.type === "click" && event.altKey'), "UXP painting timer must reserve Alt-click for ending the timer");
 assert(uxpMain.includes("endPaintingTimer();"), "UXP painting timer Alt-click must enter the ended state");
-assert(uxpMain.includes("resetPaintingTimer({ announce: false })"), "UXP painting timer ordinary click after ended state must reset before restarting");
 assert(!uxpMain.includes("stopPaintingTimerButtonNode"), "UXP panel must not keep a separate painting timer stop button node");
 assert(!uxpMain.includes("resetPaintingTimerButtonNode"), "UXP panel must not keep a separate painting timer reset button node");
 assert(uxpMain.includes("paintingTimerDisplayButtonNode"), "UXP painting timer must keep a status display button");
@@ -407,16 +413,6 @@ assert(uxpMain.includes('require("./services/native-bridge")'), "UXP native call
 assert(!uxpMain.includes("ok-record-addon.uxpaddon"), "UXP main must not load the native addon directly");
 assert(uxpMain.includes("nativeBridge.writeStepFrame"), "UXP manual sampling must call the native bridge step writer");
 assert(uxpMain.includes("nativeBridge.writeFrame"), "UXP automatic recording must call the native bridge frame writer");
-assert(uxpMain.includes("targetWidth: 0"), "UXP manual sampling must request original-size Photoshop pixels");
-const captureTargetWidthFunction = uxpMain.slice(
-  uxpMain.indexOf("function getFrameCaptureTargetWidth"),
-  uxpMain.indexOf("async function getRecorderOutputDirNativePath"),
-);
-assert(
-  captureTargetWidthFunction.indexOf("if (targetWidth <= 0)") >= 0 &&
-    captureTargetWidthFunction.indexOf("return 0;") < captureTargetWidthFunction.indexOf("return clampInteger"),
-  "UXP manual sampling targetWidth 0 must stay original-size instead of being clamped to the minimum preset width",
-);
 const chooseExportSequenceDirBody = uxpMain.slice(
   uxpMain.indexOf("async function chooseExportSequenceDir"),
   uxpMain.indexOf("function useCurrentRecordingTimeline"),
@@ -456,7 +452,6 @@ assert(uxpMain.includes("function assertSavedDocumentForRecording"), "UXP automa
 assert(recordingContextModule.includes("请先保存 Photoshop 文档为本地 PSD/PSB 文件"), "recording context failure must tell users to save the PSD/PSB first");
 assert(uxpMain.includes("activeRecordingContext"), "UXP recording must lock the document context while the recording loop is active");
 assert(uxpMain.includes("assertActiveRecordingContextStillCurrent"), "UXP scheduled captures must verify the active Photoshop document still matches the locked recording context");
-assert(uxpMain.includes("isSessionForRecordingContext"), "UXP active sessions must be bound to the current recording context");
 assert(!uxpMain.includes("默认插件数据目录"), "UXP user-facing recording status must not advertise plugin data as an unsaved-document recording fallback");
 assert(!uxpMain.includes("pathPolicy.buildRecordSessionId"), "UXP must not allocate Record timestamp directories after the single-timeline change");
 assert(!uxpMain.includes("pathPolicy.buildUniqueRecordSessionId"), "UXP must not keep same-second Record directory collision logic");
@@ -474,29 +469,20 @@ assert(uxpMain.includes("CAPTURE_RESOLUTION_PRESET_LABELS"), "UXP panel must own
 assert(uxpMain.includes("settingsModel.CAPTURE_RESOLUTION_PRESETS.map"), "UXP panel must derive resolution preset widths from the settings model domain");
 assert(uxpMain.includes("getCaptureResolutionPresetIdForMaxWidth"), "UXP presets must normalize the persisted max-width value to one of the named presets");
 assert(uxpMain.includes('require("./domain/settings-model")'), "UXP panel settings must route through the settings model domain");
-assert(uxpMain.includes("captureTargetWidth"), "UXP frame capture must pass a target width into the capture request");
-assert(uxpMain.includes("targetSize"), "UXP frame capture must use Photoshop target-size sampling");
-assert(uxpMain.includes("copyPixelDataToArrayBuffer(capture.pixelData)"), "UXP frame capture must copy pixel data after the Photoshop modal read");
 assert(!uxpMain.includes('console.log("[OK-Record] capture diagnostics:"'), "UXP frame capture must not log capture diagnostics unconditionally");
 assert(uxpMain.includes("DEFAULT_INTERVAL_MINUTES = settingsModel.DEFAULT_INTERVAL_MINUTES"), "UXP default interval must route through the settings model domain");
 assert(uxpMain.includes("SECONDS_PER_MINUTE = 60"), "UXP interval UI must split minutes and seconds from the shared interval");
 assert(uxpMain.includes("MIN_INTERVAL_SECONDS = MIN_INTERVAL_MINUTES * SECONDS_PER_MINUTE"), "UXP interval UI must derive its minimum seconds from the settings model interval");
-assert(uxpMain.includes("Math.max(MIN_INTERVAL_SECONDS"), "UXP interval input must clamp manually entered zero back to the minimum");
 assert(uxpMain.includes("DEFAULT_CAPTURE_ONLY_WHEN_CHANGED = settingsModel.DEFAULT_CAPTURE_ONLY_WHEN_CHANGED"), "UXP capture policy default must route through the settings model domain");
 assert(recorderSchedulerModule.includes("DOCUMENT_CHANGE_EVENTS"), "scheduler owner must declare explicit Photoshop document change events");
 assert(uxpMain.includes("DOCUMENT_CHANGE_EVENTS = recorderScheduler.DOCUMENT_CHANGE_EVENTS"), "UXP shell must consume Photoshop document change events from the scheduler owner");
 assert(uxpMain.includes('DOCUMENT_CLOSE_EVENT = "close"'), "UXP must name the Photoshop document close event");
 assert(recordingContextModule.includes("classifyRecordingContinuity"), "recording context owner must classify current, closed, changed, and unavailable document continuity");
-assert(uxpMain.includes("queueDocumentCloseRecordingCheck"), "UXP document close notifications must trigger bounded lifecycle reconciliation");
-assert(uxpMain.includes("reconcileActiveRecordingDocument"), "UXP close notifications and scheduled capture preflight must share one document lifecycle reconciliation path");
-assert(uxpMain.includes("validateReference"), "UXP document lifecycle reconciliation must validate the locked Photoshop document reference");
-assert(uxpMain.includes("stopRecordingAfterDocumentClose"), "UXP document close handling must converge on one normal recording finalizer");
 assert(!uxpMain.includes("setTimeout(runCloseCheck, 0)"), "UXP document close handling must not depend on one zero-delay host timing guess");
 for (const eventName of contract.scheduler.documentChangeEvents) {
   assert(recorderSchedulerModule.includes(`"${eventName}"`), `scheduler document change events must include ${eventName}`);
 }
 assert(uxpMain.includes("action.addNotificationListener"), "UXP must register explicit Photoshop document change events");
-assert(uxpMain.includes("markDocumentDirty"), "UXP must mark recording sessions dirty from document events");
 assert(uxpMain.includes("shouldSkipScheduledCapture"), "UXP must skip scheduled captures when nothing changed");
 assert(uxpMain.includes('require("./recorder-scheduler")'), "UXP must route scheduler state decisions through the focused scheduler helper");
 assert(uxpMain.includes('require("./panel-styles")'), "UXP panel styles must live in the dedicated style module");
@@ -504,9 +490,6 @@ assert(uxpMain.includes('require("./panel-view")'), "UXP concrete panel DOM owne
 assert(uxpMain.includes('require("./panel-dom")'), "UXP panel DOM helpers must live in the dedicated helper module");
 assert(recorderSchedulerModule.includes("shouldSkipScheduledCaptureState"), "scheduler helper must expose change-only skip state logic");
 assert(recorderSchedulerModule.includes("didDocumentChangeDuringCapture"), "scheduler helper must expose dirty-generation capture completion logic");
-assert(uxpMain.includes("documentChangeGeneration"), "UXP must preserve dirty events that arrive during capture/write");
-assert(uxpMain.includes("startRecorderHistoryPoll"), "UXP recording must poll active history while recording, before the next skip decision");
-assert(uxpMain.includes("DOCUMENT_HISTORY_POLL_INTERVAL_MS = 1000"), "UXP recording history polling must stay low frequency");
 assert(uxpMain.includes("DEFAULT_IDLE_CAPTURE_DELAY_SECONDS = settingsModel.DEFAULT_IDLE_CAPTURE_DELAY_SECONDS"), "UXP idle delay default must route through the settings model domain");
 assert(uxpMain.includes("DEFAULT_IDLE_CAPTURE_MAX_WAIT_SECONDS = settingsModel.DEFAULT_IDLE_CAPTURE_MAX_WAIT_SECONDS"), "UXP idle wait default must route through the settings model domain");
 assert(uxpMain.includes("MAX_IDLE_CAPTURE_DELAY_SECONDS = settingsModel.MAX_IDLE_CAPTURE_DELAY_SECONDS"), "UXP idle delay maximum must route through the settings model domain");
@@ -517,7 +500,7 @@ assert(uxpMain.includes("shouldDeferScheduledCaptureForIdle"), "UXP scheduled ca
 assert(recorderSchedulerModule.includes("shouldDeferCaptureForIdle"), "scheduler helper must expose idle-defer state logic");
 assert(uxpMain.includes("interactive: true"), "UXP scheduled capture modal calls should use interactive mode to reduce blocking UI while sampling");
 assert(uxpMain.includes('require("./domain/export-profile")'), "UXP export settings must route through the export-profile domain");
-assert(nativeModule.includes("uint32_t outputFps = 30"), "native export request default fps must match the shared export contract");
+assert(nativeExportRunnerHeader.includes("uint32_t outputFps = 30"), "native export request default fps must match the shared export contract");
 assert(nativeModule.includes("request.outputFps == 0 || request.outputFps > 120"), "native export must retain protocol validation for output fps");
 assert(nativeModule.includes("MIN_EXPORT_MAX_WIDTH = 16"), "native export max-width minimum must match the shared export contract");
 assert(nativeModule.includes("MAX_EXPORT_MAX_WIDTH = 16384"), "native export max-width maximum must match the shared export contract");
@@ -541,7 +524,6 @@ assert(uxpMain.includes("readExportProfileFromPanel"), "UXP must read export pro
 assert(uxpMain.includes("exportProfileModel.createExportProfile"), "UXP must normalize export settings through the export-profile domain");
 assert(uxpMain.includes("targetDurationSeconds: exportProfile.durationSeconds"), "UXP must pass target video duration to native export");
 assert(uxpMain.includes("calculateExportTiming"), "UXP must derive export timing preview values from frame count, target duration, and fixed output fps");
-assert(uxpMain.includes("均匀抽帧"), "UXP status must preview representative-frame sampling when target duration is short");
 assert(uxpMain.includes("handleHoldSecondsChange"), "UXP must let per-frame hold duration drive target duration");
 assert(statusMessagesModule.includes("buildExportSuccessMessages"), "UXP status message module must expose export-success mapping");
 assert(statusMessagesModule.includes("samplingApplied"), "UXP export success messaging must expose native sampling details");
@@ -630,7 +612,7 @@ assert(localDocumentation.includes("设置好参数后，可以把面板缩到�
 assert(localDocumentation.includes("images/03_Mini面板.jpg"), "local documentation must show the compact panel main-controls screenshot");
 assert(localDocumentation.includes("After setting the parameters, you can shrink the panel to its minimum size"), "local documentation must translate the compact panel workflow");
 assert(localDocumentation.includes("recording-state-table"), "local documentation must present recording and manual capture states as a table");
-assert(localDocumentation.includes("SDR Rec.709，透明区域显示为白色"), "local documentation must describe SDR export and its white background");
+assert(localDocumentation.includes("sRGB 原稿保留原有明暗，P3 等宽色域原稿自动转换到 sRGB，透明区域显示为白色"), "local documentation must describe sRGB tones, wide-gamut conversion and the white video background");
 for (const recordingImageName of [
   "05-录制-初始未开启.jpg",
   "05-录制-开启录制.jpg",
@@ -670,8 +652,8 @@ assert(!localDocumentation.includes("每帧停留决定每张序列帧在视频�
 for (const exportOptionCopy of [
   "每帧停留</span>：根据当前源帧数量反推视频时长。大量源帧导出为短视频时，OK-Record 会自动均匀抽取代表帧。",
   "视频时长</span>：优先控制最终视频长度。源帧太多时会保留首尾帧并均匀抽取中间帧，不会强制导出超长视频。",
-  "质量预设</span>：控制视频压缩质量。质量越高，画面越清晰，文件也会更大。",
-  "分辨率</span>：控制导出视频的最大尺寸。分辨率越高，细节越完整，导出文件也会更大。",
+  "质量预设</span>：决定新录制帧的存储质量。提高预设会增加磁盘占用，已有帧保持原样。",
+  "分辨率</span>：限制新录制帧和导出视频的最长边。",
 ]) {
   assert(localDocumentation.includes(exportOptionCopy), `local documentation must split export option copy into bullets: ${exportOptionCopy}`);
 }
@@ -796,7 +778,6 @@ assert(packageInstallNotes.includes("build-user-package.ps1"), "package install 
 assert(!packageInstallNotes.includes('-SealedDate "2026-06-02"'), "package install notes must not hard-code an old sealed date");
 assert(!readme.includes('-SealedDate "2026-06-02"'), "README build commands must not hard-code an old sealed date");
 assert(!uxpMain.includes("ok-record-timer-time"), "UXP painting timer must not keep the split time node");
-assert(uxpMain.includes("setControlDisabled(startRecordingButtonNode, busy && (!activeRecordingSession || (stepCaptureActive && !recordingLoopActive)));"), "UXP recording button must remain enabled for the active recording action while step saving owns a paused session");
 assert(!uxpMain.includes("；Alt+点击清空序列帧"), "UXP recording button must not expose the old Alt-click clear-frames affordance");
 assert(!uxpMain.includes("Ctrl+Shift+Alt+点击也可清空"), "UXP recording button must not advertise the retired clear-frame shortcut");
 assert(!uxpMain.includes("function isRecordingClearShortcut"), "UXP recording button must not keep a clear-frame shortcut predicate");
@@ -816,7 +797,10 @@ assert.deepStrictEqual(manifest.featureFlags, { enableAlerts: true }, "UXP manif
 assert(uxpMain.includes('require("./status-messages")'), "UXP user-facing status text must route through the status messages module");
 assert(uxpMain.includes("buildExportSuccessMessages"), "UXP export success must use the status message mapper");
 assert(uxpMain.includes("buildExportFailureMessages"), "UXP export failure must use the status message mapper");
-assert(uxpMain.includes("formatFrameQualityPreset(recorderState.frameQualityPreset)"), "UXP export success notice must include the selected quality preset");
+assert(localDocumentation.includes("自动录制仅支持 8 位/通道") &&
+  localDocumentation.includes("Automatic recording requires 8 bits per channel"));
+assert(buildReleaseWindowsScript.includes("services\\canvas-capture.js"));
+assert(buildReleaseMacScript.includes("services/canvas-capture.js"));
 assert(uxpMain.includes("formatCaptureResolutionPreset(exportProfile.maxWidth)"), "UXP export success notice must include the selected resolution preset");
 assert(!uxpMain.includes("function formatError"), "UXP shell must not own user-facing native error mapping");
 assert(!uxpMain.includes("function createSelectField"), "UXP panel must not keep unused generic select helpers");
@@ -825,8 +809,6 @@ assert(!uxpMain.includes("stopRecordingButtonNode"), "UXP panel must not keep th
 assert(!uxpMain.includes("pauseRecordingButtonNode"), "UXP panel must not keep a separate pause button node");
 assert(!uxpMain.includes("toggleRecordingPause"), "UXP panel must not keep a separate pause/resume UI toggle");
 assert(uxpMain.includes("toggleRecording"), "UXP panel must use one recording button for start, pause, and resume");
-assert(uxpMain.includes("await pauseRecording();"), "UXP recording button ordinary click must pause while recording");
-assert(uxpMain.includes("await resumeRecording();"), "UXP recording button ordinary click must resume while paused");
 assert(uxpMain.includes("getRecordingFrameCountText"), "UXP recording button must show the sampled frame count in active and paused states");
 assert(uxpMain.includes("recordingPauseRequested"), "UXP recording button must handle pause requests during capture/write without becoming a stop button");
 assert(uxpMain.includes("async function stopRecordingRuntimeSchedulers"), "UXP recorder failures must share runtime scheduler cleanup");
@@ -970,14 +952,9 @@ assert(nativeSources.includes("frameStorageFormat"), "native metadata must recor
 assert(nativeSources.includes("frameQualityPreset"), "native metadata must record frame quality preset");
 assert(nativeSources.includes("jpegQuality"), "native metadata must record JPEG quality");
 assert(nativeSources.includes("encodedByteLength"), "native metadata must record encoded frame byte size");
-assert(uxpMain.includes("formatFrameStorageFormat"), "UXP status must display the recovered/native frame storage format");
 assert(uxpMain.includes("manifestPath"), "UXP must display the native manifest path returned by the writer");
 assert(uxpMain.includes("restoreRecorderState"), "UXP panel must restore recorder state on show");
 assert(uxpMain.includes('require("./domain/recorder-state")'), "UXP recorder state transitions must route through the recorder-state domain");
-assert(uxpMain.includes("recorderDomain.startRecordingState"), "UXP start recording must use recorder-state domain transition");
-assert(uxpMain.includes("recorderDomain.pauseRecordingState"), "UXP pause recording must use recorder-state domain transition");
-assert(uxpMain.includes("recorderDomain.resumeRecordingState"), "UXP resume recording must use recorder-state domain transition");
-assert(uxpMain.includes("recorderDomain.stopRecordingState"), "UXP stop recording must use recorder-state domain transition");
 assert(uxpMain.includes("nativeBridge.scanRecordings"), "UXP must call the native frame directory scanner through the native bridge");
 assert(uxpMain.includes("firstFrameMetadataJson"), "UXP must restore timeline capture geometry from native scan results");
 assert(uxpMain.includes("exportFrameMetadataConsistent"), "UXP must surface mixed-format timeline state from native scan results");

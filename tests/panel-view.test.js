@@ -246,8 +246,8 @@ function assertExportGroup(group, refs) {
   assert.strictEqual(refs.captureResolutionPresetSelectNode.value, "1080p");
   assert.strictEqual(refs.captureResolutionPresetSelectNode.tagName, "SELECT");
   assert.deepStrictEqual(refs.captureResolutionPresetSelectNode.children.map((option) => option.value), ["1080p", "original"]);
-  assert.strictEqual(refs.captureResolutionPresetSelectNode.title, "分辨率预设");
-  assert.strictEqual(refs.captureResolutionPresetSelectNode.getAttribute("aria-label"), "分辨率预设");
+  assert.strictEqual(refs.captureResolutionPresetSelectNode.title, "分辨率预设：限制录制帧和视频的长边，小画布保留原尺寸");
+  assert.strictEqual(refs.captureResolutionPresetSelectNode.getAttribute("aria-label"), "分辨率预设：限制录制帧和视频的长边，小画布保留原尺寸");
 }
 
 function assertNoticeOnly(refs) {

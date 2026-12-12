@@ -8,6 +8,9 @@ const recordingContext = require("./domain/recording-context");
 const recorderDomain = require("./domain/recorder-state");
 const settingsModel = require("./domain/settings-model");
 const nativeBridge = require("./services/native-bridge");
+const canvasCapture = require("./services/canvas-capture");
+const { nowMs, elapsedMsSince, roundMilliseconds } = canvasCapture;
+const captureCompositeForFrameRead = canvasCapture.captureCompositeForFrameRead.bind(null, photoshop);
 const captureFailureLog = require("./services/capture-failure-log").createCaptureFailureLog(uxp.storage.localFileSystem);
 const statusMessages = require("./status-messages");
 const PANEL_STYLES = require("./panel-styles");
@@ -19,18 +22,11 @@ const {
   setNumericInputValue,
 } = require("./panel-dom");
 const {
-  appendCaptureDiagnosticsLines,
   buildExportFailureMessages,
   buildExportSuccessMessages,
-  buildFrameCaptureSuccessStatus,
-  buildStepCaptureSuccessStatus,
-  createCaptureDiagnosticsLines,
   createExportProgressSnapshot,
   formatError,
-  formatExportProgress,
-  formatFrameStorageFormat,
   formatIntervalSeconds,
-  formatNumberValue,
   formatSecondsValue,
   logCaptureDiagnostics,
 } = statusMessages;
@@ -85,8 +81,6 @@ const MIN_EXPORT_DURATION_SECONDS = exportProfileModel.MIN_EXPORT_DURATION_SECON
 const MAX_EXPORT_DURATION_SECONDS = exportProfileModel.MAX_EXPORT_DURATION_SECONDS;
 const MIN_EXPORT_HOLD_SECONDS = exportProfileModel.MIN_EXPORT_HOLD_SECONDS;
 const MAX_EXPORT_HOLD_SECONDS = exportProfileModel.MAX_EXPORT_HOLD_SECONDS;
-const MIN_EXPORT_MAX_WIDTH = exportProfileModel.MIN_EXPORT_MAX_WIDTH;
-const MAX_EXPORT_MAX_WIDTH = exportProfileModel.MAX_EXPORT_MAX_WIDTH;
 const DEFAULT_PAINTING_TIMER_TIMEOUT_SECONDS = paintingTimerModel.DEFAULT_IDLE_TIMEOUT_SECONDS;
 const MIN_PAINTING_TIMER_TIMEOUT_SECONDS = paintingTimerModel.MIN_IDLE_TIMEOUT_SECONDS;
 const MAX_PAINTING_TIMER_TIMEOUT_SECONDS = paintingTimerModel.MAX_IDLE_TIMEOUT_SECONDS;
@@ -109,7 +103,6 @@ const RECORDING_TIMELINE_ID = "Timeline";
 const STEP_FRAME_FILENAME_PREFIX = "step_";
 const STEP_FRAME_INDEX_DIGITS = 3;
 const DEFAULT_CAPTURE_ONLY_WHEN_CHANGED = settingsModel.DEFAULT_CAPTURE_ONLY_WHEN_CHANGED;
-const STANDARD_SRGB_PROFILE = "sRGB IEC61966-2.1";
 const DOCUMENT_CONTEXT_CHANGED_MESSAGE = recordingContext.DOCUMENT_CONTEXT_CHANGED_MESSAGE;
 const DOCUMENT_CONTEXT_UNAVAILABLE_MESSAGE = recordingContext.DOCUMENT_CONTEXT_UNAVAILABLE_MESSAGE;
 const RECORDING_CONTINUITY_STATES = recordingContext.RECORDING_CONTINUITY_STATES;
@@ -122,7 +115,6 @@ const DOCUMENT_CHANGE_EVENTS = recorderScheduler.DOCUMENT_CHANGE_EVENTS;
 const RECORDER_STATES = recorderDomain.RECORDER_STATES;
 const EXPORT_STATUSES = recorderDomain.EXPORT_STATUSES;
 
-let latestStatusMessage = "就绪";
 let exportNoticeNode = null;
 let exportNoticeTitleNode = null;
 let exportNoticeBodyNode = null;
@@ -176,8 +168,14 @@ let paintingTimerTickId = null;
 let recorderDocumentSignature = "";
 let paintingTimerDocumentSignature = "";
 let panelSettingsPersistPromise = Promise.resolve();
-let paintingTimerPersistPromise = Promise.resolve();
-let documentChangeListenerRegistered = false;
+let paintingTimerRestoreStarted = false;
+let paintingTimerActivityPending = false;
+let pendingPaintingTimerSnapshot = null;
+let paintingTimerPersistPromise = null;
+let paintingTimerSaveFailed = false;
+let documentChangeRegistration = null;
+let stepRefreshTimer = null;
+let displayedStepsDir = "";
 let idleCaptureListenerRegistered = false;
 let idleCaptureListenerDelaySeconds = 0;
 let photoshopUserIdle = false;
@@ -196,6 +194,8 @@ let disposalPromise = null;
 let updateCheckPromise = null;
 let latestAvailableUpdate = null;
 let activeRecordingContext = null;
+let clearingTimeline = false;
+let preparingRecording = false;
 
 uxp.entrypoints.setup({
   panels: {
@@ -256,11 +256,13 @@ function showPanel() {
     exportSuccessDialog = null;
   }
   renderPanel();
+  // A host modal operation can switch documents without an action notification.
+  stepRefreshTimer = setInterval(refreshStepCountIfChanged, DOCUMENT_HISTORY_POLL_INTERVAL_MS);
   if (!lastExportNotice) {
     showCachedUpdateNotice();
   }
   queueUpdateCheck();
-  if (recordingLoopActive || isRecorderBusy()) {
+  if (isRecordingActiveOrPendingPause() || isRecorderBusy() || preparingRecording) {
     return;
   }
   if (!panelRestorePromise) {
@@ -280,10 +282,17 @@ function showPanel() {
       console.log("[OK-Record] panel restore failed:", error);
     });
   }
-  restorePaintingTimerState().catch((error) => {
-    setPaintingTimerState({ lastError: `绘画计时恢复失败：${formatError(error)}` });
-    updatePaintingTimerStatus();
-  });
+  // Hiding the panel leaves the timer running. Never reload stale disk state
+  // over events received since the last tick when the panel is shown again.
+  if (!paintingTimerRestoreStarted) {
+    paintingTimerRestoreStarted = true;
+    restorePaintingTimerState().catch((error) => {
+      if (disposed) return;
+      setPaintingTimerState({ lastError: `绘画计时恢复失败：${formatError(error)}` });
+      showExportNotice("绘画计时恢复失败", [formatError(error)], "error");
+      updatePaintingTimerStatus();
+    });
+  }
 }
 
 async function restorePanelState() {
@@ -292,7 +301,6 @@ async function restorePanelState() {
   } catch (error) {
     setRecorderState({ lastError: `设置恢复失败：${formatError(error)}` });
     updateControlState();
-    setStatus(formatRecorderStatus("设置恢复失败"));
     showExportNotice("设置恢复失败", [formatError(error)], "error");
   }
   if (disposed || recordingLoopActive || isRecorderBusy()) {
@@ -317,6 +325,7 @@ async function dispose() {
     return disposalPromise;
   }
   disposed = true;
+  stopStepCountRefresh();
   recordingLoopActive = false;
   recordingPauseRequested = false;
   stopExportProgressPolling();
@@ -325,6 +334,8 @@ async function dispose() {
   clearDocumentCloseRecheck();
   clearIdleCaptureDeadline();
   stopPaintingTimerTick();
+  clearPaintingTimerTimeout();
+  if (paintingTimerActivityPending || paintingTimerSaveFailed) queuePersistPaintingTimerState();
   if (exportSuccessDialog) {
     try {
       exportSuccessDialog.close();
@@ -342,12 +353,10 @@ async function dispose() {
         console.log("[OK-Record] cancel export during panel disposal failed:", error);
       }
     }
-    const pendingOperations = [nativeExport, activeStepCapturePromise, activeFrameCapturePromise].filter(Boolean);
+    const pendingOperations = [nativeExport, activeStepCapturePromise, activeFrameCapturePromise, paintingTimerPersistPromise, panelSettingsPersistPromise].filter(Boolean);
     const cleanupOperations = [releaseIdleCaptureListener()];
-    if (documentChangeListenerRegistered) {
-      cleanupOperations.push(Promise.resolve().then(() =>
-        photoshop.action.removeNotificationListener(DOCUMENT_CHANGE_EVENTS, handleDocumentChangeEvent)));
-      documentChangeListenerRegistered = false;
+    if (documentChangeRegistration) {
+      cleanupOperations.push(documentChangeRegistration.then((unsubscribe) => unsubscribe()));
     }
     const [, results] = await Promise.all([
       Promise.allSettled(pendingOperations),
@@ -377,13 +386,18 @@ async function waitForPanelRender(options = {}) {
   await waitForTimeout(minDelayMs);
 }
 
-async function ensureDocumentChangeListener() {
-  if (documentChangeListenerRegistered) {
-    return;
+function ensureDocumentChangeListener() {
+  if (!documentChangeRegistration && !disposed) {
+    const action = photoshop.action;
+    documentChangeRegistration = Promise.resolve()
+      .then(() => action.addNotificationListener(DOCUMENT_CHANGE_EVENTS, handleDocumentChangeEvent))
+      .then(() => () => action.removeNotificationListener(DOCUMENT_CHANGE_EVENTS, handleDocumentChangeEvent))
+      .catch((error) => {
+        documentChangeRegistration = null;
+        throw error;
+      });
   }
-
-  await photoshop.action.addNotificationListener(DOCUMENT_CHANGE_EVENTS, handleDocumentChangeEvent);
-  documentChangeListenerRegistered = true;
+  return documentChangeRegistration;
 }
 
 async function ensureIdleCaptureListener(delaySeconds) {
@@ -433,18 +447,16 @@ async function stopRecordingRuntimeSchedulers(options = {}) {
 }
 
 function handleDocumentChangeEvent(eventName, descriptor) {
+  if (disposed) return;
   if (eventName === DOCUMENT_CLOSE_EVENT) {
     queueDocumentCloseRecordingCheck();
-    if (!detectPaintingTimerDocumentChange(eventName)) {
-      recordPaintingActivity(eventName);
-    }
     return;
   }
 
-  if (recorderScheduler.isCanvasChangeEvent(eventName, descriptor)) {
-    markDocumentDirty(eventName);
-  }
-  if (!detectPaintingTimerDocumentChange(eventName)) {
+  if (!recorderScheduler.isCanvasChangeEvent(eventName, descriptor)) return;
+  markDocumentDirty(eventName);
+  if (eventName !== "open" && paintingTimerState.enabled) {
+    paintingTimerDocumentSignature = getActiveDocumentHistorySignature();
     recordPaintingActivity(eventName);
   }
 }
@@ -514,18 +526,13 @@ function markDocumentDirty(eventName, options) {
     lastDirtyAt: new Date().toISOString(),
     lastChangeEvent: eventName || "unknown",
   });
-  updateControlState();
-
-  if (recorderState.state === RECORDER_STATES.recording) {
-    setStatus(formatRecorderStatus("文档已变化；下次到达间隔时会采样"));
-  }
 }
 
 async function captureNow() {
   if (disposed) {
     return null;
   }
-  if (isRecorderBusy()) {
+  if (preparingRecording || isRecorderBusy()) {
     throw new Error(`录制器忙碌：${formatRecorderState(recorderState.state)}`);
   }
   const wasRecording = recordingLoopActive;
@@ -544,7 +551,6 @@ async function captureNow() {
     }
 
     stepPromise = captureStepFrame({
-      label: "手动采样",
       commandName: "OK-Record 手动采样",
       documentContext,
     });
@@ -558,13 +564,12 @@ async function captureNow() {
       recordingPauseRequested = false;
       setRecorderState({ state: RECORDER_STATES.paused });
       updateControlState();
-      setStatus(formatRecorderStatus("录制已暂停"));
     } else if (recordingLoopActive) {
       const continuity = await reconcileActiveRecordingDocument();
       if (continuity.state === RECORDING_CONTINUITY_STATES.away) {
         suspendRecordingForDocumentSwitch();
       } else if (continuity.state === RECORDING_CONTINUITY_STATES.current) {
-        scheduleNextCapture("录制：手动采样完成");
+        scheduleNextCapture();
       } else if (continuity.state === RECORDING_CONTINUITY_STATES.unavailable) {
         deferScheduledCaptureForDocumentContext("录制：手动采样完成", {}, 1);
       } else if (continuity.state === RECORDING_CONTINUITY_STATES.changed) {
@@ -586,7 +591,7 @@ async function captureNow() {
     } else if (recordingLoopActive) {
       const continuity = inspectActiveRecordingContinuity();
       if (continuity.state === RECORDING_CONTINUITY_STATES.current) {
-        scheduleNextCapture("录制：手动采样失败后继续");
+        scheduleNextCapture();
       } else if (continuity.state === RECORDING_CONTINUITY_STATES.away) {
         suspendRecordingForDocumentSwitch();
       } else if (continuity.state === RECORDING_CONTINUITY_STATES.unavailable) {
@@ -601,12 +606,11 @@ async function captureNow() {
       lastError: formatError(error),
     });
     updateControlState();
-    setStatus(`手动采样失败：${formatError(error)}`);
     const diagnosticPath = await reportCaptureFailure(error, "手动采样");
     if (disposed) {
       return null;
     }
-    showCaptureFailureNotice("手动采样", error, diagnosticPath);
+    showCaptureFailureNotice("手动采样", error, diagnosticPath, "step");
     console.log("[OK-Record] capture step frame failed:", error);
     throw error;
   } finally {
@@ -617,76 +621,98 @@ async function captureNow() {
 }
 
 async function startRecording() {
-  if (recordingLoopActive || recorderState.state === RECORDER_STATES.recording) {
-    const error = new Error("录制已在运行");
-    setRecorderState({ lastError: formatError(error) });
-    updateControlState();
-    setStatus(formatRecorderStatus(`开始录制失败：${formatError(error)}`));
-    throw error;
-  }
-  if (isRecordingPaused()) {
-    const error = new Error("录制已暂停；请继续或停止当前录制");
-    setRecorderState({ lastError: formatError(error) });
-    updateControlState();
-    setStatus(formatRecorderStatus(`开始录制失败：${formatError(error)}`));
-    throw error;
-  }
-  if (isRecorderBusy()) {
-    const error = new Error(`录制器忙碌：${formatRecorderState(recorderState.state)}`);
-    setRecorderState({ lastError: formatError(error) });
-    updateControlState();
-    setStatus(formatRecorderStatus(`开始录制失败：${formatError(error)}`));
-    throw error;
-  }
+  return prepareRecording(false);
+}
 
+async function resumeRecording() {
+  return prepareRecording(true);
+}
+
+async function prepareRecording(resuming) {
+  if (disposed || preparingRecording || isRecorderBusy() || recordingLoopActive ||
+      recordingPauseRequested || isRecordingPaused() !== resuming) {
+    return;
+  }
+  preparingRecording = true;
+  updateControlState();
+  const action = resuming ? "继续录制" : "开始录制";
+  let firstCapture;
   try {
-    const documentContext = assertSavedDocumentForRecording();
-    if (recorderState.activeSession && !recordingContext.isSessionForRecordingContext(recorderState.activeSession, documentContext)) {
-      const previousExportFrameCount = getExportFrameCountForProfile();
-      setRecorderState(createClearedRecordingTimelineStatePatch());
-      updateHoldSecondsForFrameCountChange(previousExportFrameCount);
+    // Settings can change the output folder on initial mount. The document
+    // chosen by the click must survive that wait, even when two files share a root.
+    const clicked = recordingContext.createDocumentIdentity(getActiveDocumentDescriptor());
+    if (!clicked.ok) throw new Error(clicked.message);
+    if (panelRestorePromise) await panelRestorePromise;
+    if (disposed) return;
+    const documentContext = resuming ? requireCurrentRecordingContextForSession(action) : assertSavedDocumentForRecording();
+    if (clicked.documentId !== documentContext.documentId || clicked.documentKey !== documentContext.documentKey) {
+      throw new Error("文档已切换，请回到刚才的文档后重试。");
     }
-    await ensureDocumentChangeListener();
+    if (resuming) {
+      canvasCapture.assertEightBitCaptureDocument(photoshop, photoshop.app.activeDocument);
+      if (!recorderState.activeSession && activeRecordingContext) assertSameCurrentDocument(activeRecordingContext);
+    } else if (!recordingContext.isSessionForRecordingContext(recorderState.activeSession, documentContext)) {
+      await restoreRecorderState();
+      assertSameCurrentDocument(documentContext);
+    }
+
+    const session = recorderState.activeSession;
+    recordingContext.assertTimelineUsable(session);
+    if (recordingContext.needsTimelineChoice(session, documentContext)) {
+      if (typeof confirm !== "function") throw new Error("同名 PSD/PSB 共用默认目录，请先指定保存目录。");
+      const join = await confirm(`同名 PSD 和 PSB 会共用录制目录。\n当前文档：${documentContext.documentPath}\n目录：${documentContext.outputDir}\n\n确定：续写已有时间线。\n取消：另选独立目录，取消选目录将保持原状。`);
+      assertSameCurrentDocument(documentContext);
+      if (!join) {
+        await chooseProjectOutputDir();
+        return;
+      }
+    }
     const intervalMinutes = readIntervalMinutesFromPanel();
     const idleCaptureSettings = readIdleCaptureSettingsFromPanel();
-    const captureOnlyWhenChanged = DEFAULT_CAPTURE_ONLY_WHEN_CHANGED;
+    const settings = { intervalMinutes, ...idleCaptureSettings, captureOnlyWhenChanged: DEFAULT_CAPTURE_ONLY_WHEN_CHANGED };
+    await ensureDocumentChangeListener();
+    if (disposed) return;
     await ensureIdleCaptureListener(getIdleCaptureListenerDelaySeconds(idleCaptureSettings));
+    assertSameCurrentDocument(documentContext);
+    firstCapture = !resuming || !session || getRecordingFrameCount() === 0;
     resetRecordingDocumentCloseRequest();
-    recordingPauseRequested = false;
     recordingLoopActive = true;
     recordingDocumentAway = false;
     activeRecordingContext = documentContext;
     recorderDocumentSignature = getActiveDocumentHistorySignature();
     startRecorderHistoryPoll();
-    markDocumentDirty("recordingStart", { force: true });
-    setRecorderState(recorderDomain.startRecordingState(recorderState, {
-      intervalMinutes,
-      ...idleCaptureSettings,
-      captureOnlyWhenChanged,
-    }));
+    const next = firstCapture ?
+      recorderDomain.startRecordingState(recorderState, settings) :
+      recorderDomain.resumeRecordingState(recorderState, settings);
+    if (session) {
+      next.activeSession = recordingContext.applyRecordingContextToSession(session, documentContext);
+      next.activeSession.documentExtension = recordingContext.getNativeExtension(documentContext.documentPath);
+    }
+    setRecorderState(next);
+    if (lastExportNotice?.retryAction === "record") hideExportNotice();
+    markDocumentDirty(resuming ? "recordingResume" : "recordingStart", { force: true });
     queuePersistPanelSettings();
-    updateControlState();
-    setStatus(formatRecorderStatus("录制已开始；正在采样初始帧..."));
-
   } catch (error) {
     recordingLoopActive = false;
     recordingPauseRequested = false;
-    await stopRecordingRuntimeSchedulers({ resetDocumentSignature: true });
-    const errorText = formatError(error);
+    await stopRecordingRuntimeSchedulers({ resetDocumentSignature: !resuming });
     setRecorderState({
-      state: RECORDER_STATES.error,
+      state: resuming ? RECORDER_STATES.paused : RECORDER_STATES.error,
       nextCaptureAt: "",
-      lastError: errorText,
+      lastError: formatError(error),
     });
-    updateControlState();
-    const message = `开始录制失败：${errorText}`;
-    setStatus(message);
-    showBlockingNotice("开始录制失败", [errorText], "error");
-    console.log("[OK-Record] start recording failed:", error);
+    showBlockingNotice(`${action}失败`, [formatError(error)], "error", "record");
     throw error;
+  } finally {
+    preparingRecording = false;
+    updateControlState();
   }
-
-  await runScheduledCapture("录制", { force: true });
+  if (firstCapture) {
+    await runScheduledCapture("录制", { force: true });
+  } else {
+    scheduleNextCapture();
+  }
+  refreshStepCountIfChanged();
 }
 
 async function pauseRecording() {
@@ -704,7 +730,6 @@ async function pauseRecording() {
         lastError: "",
       });
       updateControlState();
-      setStatus(formatRecorderStatus("已请求暂停录制；当前采样会先完成..."));
       return;
     }
     if (!recordingLoopActive || recorderState.state !== RECORDER_STATES.recording) {
@@ -716,89 +741,16 @@ async function pauseRecording() {
     await stopRecordingRuntimeSchedulers();
     setRecorderState(recorderDomain.pauseRecordingState(recorderState));
     updateControlState();
-    setStatus(formatRecorderStatus("录制已暂停"));
   } catch (error) {
     setRecorderState({ lastError: formatError(error) });
     updateControlState();
-    setStatus(formatRecorderStatus(`暂停录制失败：${formatError(error)}`));
+    showAlertNotice("暂停录制失败", [formatError(error)]);
     console.log("[OK-Record] pause recording failed:", error);
     throw error;
   }
 }
 
-async function resumeRecording() {
-  if (recordingLoopActive || recorderState.state === RECORDER_STATES.recording) {
-    const error = new Error("录制已在运行");
-    setRecorderState({ lastError: formatError(error) });
-    updateControlState();
-    setStatus(formatRecorderStatus(`继续录制失败：${formatError(error)}`));
-    throw error;
-  }
-  if (!isRecordingPaused()) {
-    const error = new Error("录制未暂停");
-    setRecorderState({ lastError: formatError(error) });
-    updateControlState();
-    setStatus(formatRecorderStatus(`继续录制失败：${formatError(error)}`));
-    throw error;
-  }
-  if (isRecorderBusy()) {
-    const error = new Error(`录制器忙碌：${formatRecorderState(recorderState.state)}`);
-    setRecorderState({ lastError: formatError(error) });
-    updateControlState();
-    setStatus(formatRecorderStatus(`继续录制失败：${formatError(error)}`));
-    throw error;
-  }
-  if (!recorderState.activeSession || recorderState.frameCount <= 0) {
-    const error = new Error("没有可继续的录制时间线");
-    setRecorderState({ lastError: formatError(error) });
-    updateControlState();
-    setStatus(formatRecorderStatus(`继续录制失败：${formatError(error)}`));
-    throw error;
-  }
-
-  try {
-    const documentContext = requireCurrentRecordingContextForSession("继续录制");
-    await ensureDocumentChangeListener();
-    const intervalMinutes = readIntervalMinutesFromPanel();
-    const idleCaptureSettings = readIdleCaptureSettingsFromPanel();
-    const captureOnlyWhenChanged = DEFAULT_CAPTURE_ONLY_WHEN_CHANGED;
-    await ensureIdleCaptureListener(getIdleCaptureListenerDelaySeconds(idleCaptureSettings));
-    resetRecordingDocumentCloseRequest();
-    recordingPauseRequested = false;
-    recordingLoopActive = true;
-    recordingDocumentAway = false;
-    activeRecordingContext = documentContext;
-    recorderDocumentSignature = getActiveDocumentHistorySignature();
-    startRecorderHistoryPoll();
-    setRecorderState(recorderDomain.resumeRecordingState(recorderState, {
-      intervalMinutes,
-      ...idleCaptureSettings,
-      captureOnlyWhenChanged,
-    }));
-    markDocumentDirty("recordingResume", { force: true });
-    queuePersistPanelSettings();
-    scheduleNextCapture("录制已继续");
-  } catch (error) {
-    recordingLoopActive = false;
-    recordingPauseRequested = false;
-    await stopRecordingRuntimeSchedulers();
-    setRecorderState({
-      state: RECORDER_STATES.paused,
-      nextCaptureAt: "",
-      lastError: formatError(error),
-    });
-    updateControlState();
-    setStatus(formatRecorderStatus(`继续录制失败：${formatError(error)}`));
-    console.log("[OK-Record] resume recording failed:", error);
-    throw error;
-  }
-}
-
 async function stopRecording() {
-  const wasRunning = recordingLoopActive ||
-    recorderState.state === RECORDER_STATES.recording ||
-    recordingPauseRequested ||
-    isRecordingPaused();
   recordingLoopActive = false;
   recordingPauseRequested = false;
   await stopRecordingRuntimeSchedulers({ resetDocumentSignature: true });
@@ -810,13 +762,11 @@ async function stopRecording() {
       lastError: "",
     });
     updateControlState();
-    setStatus(formatRecorderStatus("已请求停止录制；当前采样会先完成..."));
     return;
   }
 
   setRecorderState(recorderDomain.stopRecordingState(recorderState));
   updateControlState();
-  setStatus(formatRecorderStatus(wasRunning ? "录制已停止" : "录制未运行"));
 }
 
 async function stopRecordingAfterDocumentClose(options = {}) {
@@ -841,7 +791,6 @@ async function stopRecordingAfterDocumentClose(options = {}) {
         lastError: "",
       });
       updateControlState();
-      setStatus(formatRecorderStatus("PSD 文档已关闭，当前采样完成后录制会结束"));
       return;
     }
 
@@ -849,7 +798,7 @@ async function stopRecordingAfterDocumentClose(options = {}) {
     setRecorderState(recorderDomain.stopRecordingState(recorderState));
     resetRecordingDocumentCloseRequest();
     updateControlState();
-    setStatus(formatRecorderStatus("PSD 文档已关闭，录制已结束"));
+    refreshStepCountIfChanged();
   })();
   documentCloseFinalizationPromise = finalization;
   try {
@@ -861,46 +810,73 @@ async function stopRecordingAfterDocumentClose(options = {}) {
   }
 }
 
+function assertSameCurrentDocument(context) {
+  if (disposed || !recordingContext.isSameRecordingContext(context, createCurrentRecordingContext())) {
+    throw new Error("文档或保存目录已变化，操作已取消。请切回原文档后重试。");
+  }
+}
+
+function getClearTarget() {
+  const current = requireCurrentRecordingContextForSession("清空序列帧");
+  if (activeRecordingContext && isRecordingActiveOrPendingPause()) {
+    assertSameCurrentDocument(activeRecordingContext);
+  }
+  if (recorderState.activeSession && !recordingContext.isSameRecordingContext(recorderState.activeSession, current)) {
+    throw new Error("请先切回这条录制时间线对应的文档，再清空序列帧。");
+  }
+  return current;
+}
+
 async function clearRecordingTimeline() {
+  if (disposed) return null;
+  if (isRecorderBusy() || preparingRecording || panelRestorePromise || recordingPauseRequested || activeExportOperation) {
+    showAlertNotice("暂时无法清空序列帧", ["请等待当前操作完成后重试。"]);
+    return null;
+  }
+  let target;
   try {
-    if (isRecorderBusy()) {
-      throw new Error(`录制器忙碌：${formatRecorderState(recorderState.state)}`);
-    }
+    target = getClearTarget();
     if (typeof confirm !== "function") {
       throw new Error("无法显示清空确认弹窗，已取消清空序列帧");
     }
-    if (!confirm("确定要清空当前序列帧吗？这会删除延时录制_Recordings/frames 里的录制帧，但不会删除已导出的视频。")) {
+    const framesPath = pathPolicy.joinNativePath(target.recordingsRootDir, "frames");
+    const warning = target.manualProjectOutputDir ?
+      "手动绑定此目录的其他文档也会受影响。\n" :
+      "同名 PSD 和 PSB 可能共用此目录，清空会影响共用的文档。\n";
+    if (!await confirm(`确定要清空当前序列帧吗？\n文档：${target.documentPath}\n删除目录中的录制帧：${framesPath}\n${warning}已导出的视频和手动步骤图会保留。`)) {
       return null;
     }
+    assertSameCurrentDocument(target);
+    if (isRecorderBusy() || preparingRecording || recordingPauseRequested || panelRestorePromise) {
+      throw new Error("录制状态已变化，请等待当前操作完成后重试。");
+    }
+  } catch (error) {
+    showAlertNotice("未清空序列帧", [formatError(error)]);
+    return null;
+  }
 
-    recordingLoopActive = false;
-    recordingPauseRequested = false;
+  clearingTimeline = true;
+  recordingLoopActive = false;
+  updateControlState();
+  try {
     await stopRecordingRuntimeSchedulers({ resetDocumentSignature: true });
-
-    const documentContext = requireCurrentRecordingContext();
-    const outputDir = documentContext.outputDir;
-    const result = await nativeBridge.clearRecording({ outputDir });
-    setRecorderState(createClearedRecordingTimelineStatePatch({
-      state: RECORDER_STATES.idle,
-      ...(recorderState.exportSourceDir ? {} : {
-        exportSourceFrameCount: 0,
-        exportSourceLastFramePath: "",
-        exportSourceAspectRatioConsistent: true,
-        exportSourceAspectRatioGroupsJson: "",
-      }),
-    }));
+    assertSameCurrentDocument(target);
+    const result = await nativeBridge.clearRecording({ outputDir: target.outputDir }, () => assertSameCurrentDocument(target));
+    setRecorderState(createClearedRecordingTimelineStatePatch({ state: RECORDER_STATES.idle }));
+    if (recorderState.exportSourceKind === "timeline" &&
+        recordingContext.normalizePathKey(recorderState.exportSourceOutputDir) === target.outputDirKey) {
+      setRecorderState({ exportSourceFrameCount: 0, exportSourceSession: null, exportSourceLastFramePath: "" });
+    }
     updateHoldSecondsInput(recorderState.exportDurationSeconds);
-    updateControlState();
     hideExportNotice();
-    setStatus(formatRecorderStatus(`已清空序列帧：${result.framesPath || documentContext.recordingsRootDir}`));
     return result;
   } catch (error) {
     setRecorderState({ state: RECORDER_STATES.error, nextCaptureAt: "", lastError: formatError(error) });
+    showBlockingNotice("清空序列帧失败", [formatError(error)], "error");
+    return null;
+  } finally {
+    clearingTimeline = false;
     updateControlState();
-    setStatus(formatRecorderStatus(`清空序列帧失败：${formatError(error)}`));
-    showExportNotice("清空序列帧失败", [formatError(error)], "error");
-    console.log("[OK-Record] clear recording timeline failed:", error);
-    throw error;
   }
 }
 
@@ -911,6 +887,7 @@ async function startPaintingTimer() {
     }
 
     await ensureDocumentChangeListener();
+    if (disposed) return;
     const idleTimeoutSeconds = readPaintingTimerTimeoutSecondsFromPanel();
     paintingTimerDocumentSignature = getActiveDocumentHistorySignature();
     clearPaintingTimerTimeout();
@@ -922,11 +899,10 @@ async function startPaintingTimer() {
     updateControlState();
     updatePaintingTimerStatus();
     queuePersistPaintingTimerState();
-    setStatus(formatRecorderStatus("绘画计时已开启；等待画布变化"));
   } catch (error) {
     setPaintingTimerState({ lastError: formatError(error) });
     updatePaintingTimerStatus();
-    setStatus(formatRecorderStatus("绘画计时开启失败"));
+    showAlertNotice("绘画计时开启失败", [formatError(error)]);
     throw error;
   }
 }
@@ -935,7 +911,6 @@ function stopPaintingTimer() {
   if (!paintingTimerState.enabled) {
     setPaintingTimerState({ lastStopReason: "绘画计时未开启", lastError: "" });
     updatePaintingTimerStatus();
-    setStatus(formatRecorderStatus("绘画计时未开启"));
     return;
   }
 
@@ -959,7 +934,6 @@ function stopPaintingTimer() {
   updateControlState();
   updatePaintingTimerStatus();
   queuePersistPaintingTimerState();
-  setStatus(formatRecorderStatus("绘画计时已暂停"));
 }
 
 function endPaintingTimer() {
@@ -974,10 +948,9 @@ function endPaintingTimer() {
   updateControlState();
   updatePaintingTimerStatus();
   queuePersistPaintingTimerState();
-  setStatus(formatRecorderStatus(`绘画计时已结束：绘画总时长 ${formatDurationClock(getPaintingTimerElapsedSeconds())}`));
 }
 
-function resetPaintingTimer(options = {}) {
+function resetPaintingTimer() {
   const idleTimeoutSeconds = paintingTimerState.idleTimeoutSeconds;
   clearPaintingTimerTimeout();
   stopPaintingTimerTick();
@@ -988,60 +961,31 @@ function resetPaintingTimer(options = {}) {
   updateControlState();
   updatePaintingTimerStatus();
   queuePersistPaintingTimerState();
-  if (options.announce !== false) {
-    setStatus(formatRecorderStatus("绘画计时已重置"));
-  }
 }
 
-function chooseTimelineExportAspectRatioMode(session) {
-  if (!session || session.aspectRatioConsistent !== false) {
-    return "strict";
+function chooseExportAspectRatio(consistent, groupsJson) {
+  if (consistent !== false) return { aspectRatioMode: "strict" };
+  const { groups, candidates, total } = exportProfileModel.getAspectRatioChoices(groupsJson);
+  const summary = groups.map((group) => `${group.ratio}  共 ${group.frameCount} 帧`).join("\n");
+  if (typeof confirm !== "function") throw new Error("检测到多种画幅比例，无法显示确认窗口。");
+  if (confirm(`检测到多种画幅比例。\n${summary}\n\n确定：自动补边，保留全部比例。\n取消：选择只导出一种比例。`)) {
+    return { aspectRatioMode: "pad" };
   }
-
-  return chooseSequenceExportAspectRatioMode(false, session.aspectRatioGroupsJson);
-}
-
-function chooseSequenceExportAspectRatioMode(aspectRatioConsistent, aspectRatioGroupsJson) {
-  if (aspectRatioConsistent !== false) {
-    return "strict";
+  for (let index = 0; index < candidates.length; index += 1) {
+    const { ratio, frameCount } = candidates[index];
+    const next = candidates[index + 1];
+    const cancel = next ? `查看下一组 ${next.ratio}` : "放弃本次导出";
+    if (confirm(`仅导出 ${ratio} 的 ${frameCount} 帧？\n将排除其他比例的 ${total - frameCount} 帧，原图会保留。\n\n确定：导出这一组。\n取消：${cancel}。`)) {
+      return { aspectRatioMode: "majority", aspectRatioKey: ratio };
+    }
   }
-
-  const summaryText = formatAspectRatioGroupsForPrompt(aspectRatioGroupsJson);
-  if (typeof confirm !== "function") {
-    throw new Error(`检测到不同比例的序列帧，请先手动清理后再导出。${summaryText ? `\n${summaryText}` : ""}`);
-  }
-
-  if (confirm(`检测到不同比例的序列帧。\n${summaryText}\n\n确定：自动补边合并输出。\n取消：继续选择其它处理方式。`)) {
-    return "pad";
-  }
-  if (confirm("是否自动忽略少数比例不统一的序列帧，只导出数量最多的那组比例？\n\n确定：忽略少数比例并导出。\n取消：手动清理后再导出。")) {
-    return "majority";
-  }
-  throw new Error("已取消导出。请手动清理不同比例的序列帧后再导出。");
-}
-
-function formatAspectRatioGroupsForPrompt(groupsJson) {
-  const groups = parseAspectRatioGroups(groupsJson);
-  if (!groups.length) {
-    return "";
-  }
-  return groups
-    .map((group) => `${group.ratio || "未知比例"}：${Number(group.frameCount) || 0} 帧`)
-    .join("\n");
-}
-
-function parseAspectRatioGroups(groupsJson) {
-  try {
-    const value = JSON.parse(groupsJson || "[]");
-    return Array.isArray(value) ? value : [];
-  } catch (error) {
-    return [];
-  }
+  return null;
 }
 
 async function exportSession() {
-  if (activeExportOperation) {
-    throw new Error("导出已在运行");
+  if (activeExportOperation) throw new Error("导出已在运行");
+  if (preparingRecording || isRecorderBusy() || recordingLoopActive || recordingPauseRequested) {
+    throw new Error("请先暂停录制并等待当前任务完成");
   }
   let operation = null;
   let result;
@@ -1049,14 +993,6 @@ async function exportSession() {
   try {
     if (disposed) {
       return null;
-    }
-    if (recordingLoopActive ||
-      recorderState.state === RECORDER_STATES.recording ||
-      recordingPauseRequested) {
-      throw new Error("导出前请先暂停录制");
-    }
-    if (isRecorderBusy()) {
-      throw new Error(`录制器忙碌：${formatRecorderState(recorderState.state)}`);
     }
     const hasSelectedSource = Boolean(recorderState.exportSourceDir);
     const exportingDirectorySequence = hasSelectedSource && recorderState.exportSourceKind === "directory";
@@ -1072,14 +1008,12 @@ async function exportSession() {
       throw new Error("所选导出源没有可导出的完整帧，请重新选择或使用当前录制时间线");
     }
     const exportContext = hasSelectedSource ? null : requireCurrentRecordingContextForSession("导出");
-    if (!exportingDirectorySequence && timelineSession.exportFrameMetadataConsistent === false) {
-      const frameName = timelineSession.inconsistentFrameName || "未知帧";
-      throw new Error(`当前录制包含混合格式帧（从 ${frameName} 开始），请统一序列帧格式后再导出`);
-    }
+    if (!exportingDirectorySequence) recordingContext.assertTimelineUsable(timelineSession);
     exportProfile = readExportProfileFromPanel();
-    const aspectRatioMode = exportingDirectorySequence ?
-      chooseSequenceExportAspectRatioMode(recorderState.exportSourceAspectRatioConsistent, recorderState.exportSourceAspectRatioGroupsJson) :
-      chooseTimelineExportAspectRatioMode(timelineSession);
+    const aspectChoice = exportingDirectorySequence ?
+      chooseExportAspectRatio(recorderState.exportSourceAspectRatioConsistent, recorderState.exportSourceAspectRatioGroupsJson) :
+      chooseExportAspectRatio(timelineSession.aspectRatioConsistent, timelineSession.aspectRatioGroupsJson);
+    if (!aspectChoice) return null;
 
     operation = { nativePromise: null };
     activeExportOperation = operation;
@@ -1091,7 +1025,6 @@ async function exportSession() {
       lastError: "",
     });
     hideExportNotice();
-    setStatus(formatRecorderStatus("正在准备导出视频..."));
     updateControlState();
     renderExportProgress();
     await waitForPanelRender({ minDelayMs: EXPORT_STATUS_PAINT_DELAY_MS });
@@ -1099,23 +1032,19 @@ async function exportSession() {
       return null;
     }
 
+    const options = {
+      ...aspectChoice,
+      targetDurationSeconds: exportProfile.durationSeconds,
+      outputFps: exportProfile.outputFps,
+      maxWidth: exportProfile.maxWidth,
+      crf: exportProfile.crf,
+    };
     operation.nativePromise = exportingDirectorySequence ?
-      nativeBridge.exportSequence({
-        framesDir: recorderState.exportSourceDir,
-        aspectRatioMode,
-        targetDurationSeconds: exportProfile.durationSeconds,
-        outputFps: exportProfile.outputFps,
-        maxWidth: exportProfile.maxWidth,
-        crf: exportProfile.crf,
-      }) :
+      nativeBridge.exportSequence({ ...options, framesDir: recorderState.exportSourceDir }) :
       nativeBridge.exportSession({
+        ...options,
         outputDir: exportingSelectedTimeline ? recorderState.exportSourceOutputDir : exportContext.outputDir,
         sessionId: timelineSession.sessionId,
-        aspectRatioMode,
-        targetDurationSeconds: exportProfile.durationSeconds,
-        outputFps: exportProfile.outputFps,
-        maxWidth: exportProfile.maxWidth,
-        crf: exportProfile.crf,
       });
     startExportProgressPolling(operation);
     result = await operation.nativePromise;
@@ -1142,11 +1071,10 @@ async function exportSession() {
       const exportMessages = buildExportSuccessMessages({
         result,
         exportProfile,
-        frameQualityLabel: formatFrameQualityPreset(recorderState.frameQualityPreset),
+        frameQualityLabel: result.inputFrameQualityPreset ? formatFrameQualityPreset(result.inputFrameQualityPreset) : "",
         captureResolutionLabel: formatCaptureResolutionPreset(exportProfile.maxWidth),
         outputFileName: getNativeBasename(result.outputPath),
       });
-      setStatus(exportMessages.statusMessage);
       showExportNotice(exportMessages.noticeTitle, [...exportMessages.noticeLines, ...getRecoveryNoticeLines(result)], exportMessages.noticeTone);
       showExportSuccessDialog(result.outputPath);
     } catch (presentationError) {
@@ -1171,7 +1099,6 @@ async function exportSession() {
     });
     updateControlState();
     const exportMessages = buildExportFailureMessages(errorText);
-    setStatus(exportMessages.statusMessage);
     showBlockingNotice(exportMessages.noticeTitle, [
       ...exportMessages.noticeLines,
       ...getRecoveryNoticeLines(error),
@@ -1314,10 +1241,8 @@ async function openLocalDocumentation() {
     }
 
     setRecorderState({ lastError: "" });
-    setStatus(formatRecorderStatus(`已打开使用说明：${documentationPath}`));
   } catch (error) {
     setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus("打开使用说明失败"));
     showExportNotice("打开使用说明失败", [formatError(error)], "error");
     console.log("[OK-Record] open local documentation failed:", error);
     throw error;
@@ -1448,7 +1373,7 @@ function syncUpdateBadge() {
 }
 
 function showUpdateNotice(updateInfo, currentVersion) {
-  if (activeExportOperation || disposed) {
+  if (lastExportNotice || activeExportOperation || disposed) {
     syncUpdateBadge();
     return;
   }
@@ -1464,7 +1389,6 @@ function showUpdateNotice(updateInfo, currentVersion) {
 
   showExportNotice(`发现新版本 ${updateInfo.version}`, lines, "success");
   syncUpdateBadge();
-  setStatus(formatRecorderStatus(`发现新版本 ${updateInfo.version}`));
 }
 
 function showCachedUpdateNotice() {
@@ -1564,10 +1488,8 @@ async function openExternalUpdateUrl(url, label) {
 
     setRecorderState({ lastError: "" });
     hideUpdateDialog();
-    setStatus(formatRecorderStatus(`已打开${label}：${targetUrl}`));
   } catch (error) {
     setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus(`打开${label}失败`));
     showExportNotice(`打开${label}失败`, [formatError(error)], "error");
     console.log(`[OK-Record] open update ${label} failed:`, error);
     throw error;
@@ -1597,6 +1519,7 @@ async function chooseProjectOutputDir() {
       return null;
     }
 
+    assertSameCurrentDocument(documentContext);
     const nativePath = localFileSystem.getNativePath(folder);
     if (!nativePath) {
       throw new Error("无法解析所选 OK-Record 保存目录 native 路径");
@@ -1605,7 +1528,6 @@ async function chooseProjectOutputDir() {
       ...documentContext,
       outputDir: nativePath,
     });
-    const restoredAutomaticProjectOutputDir = Boolean(manualBinding.restoredAutomaticProjectOutputDir);
 
     recordingLoopActive = false;
     recordingPauseRequested = false;
@@ -1615,6 +1537,7 @@ async function chooseProjectOutputDir() {
 
     const previousExportFrameCount = getExportFrameCountForProfile();
     setRecorderState({
+      state: RECORDER_STATES.idle,
       frameOutputDir: manualBinding.frameOutputDir,
       frameOutputDocumentKey: manualBinding.frameOutputDocumentKey,
       activeSession: null,
@@ -1638,10 +1561,6 @@ async function chooseProjectOutputDir() {
     updateHoldSecondsForFrameCountChange(previousExportFrameCount);
     queuePersistPanelSettings();
     updateControlState();
-    const directoryStatus = restoredAutomaticProjectOutputDir ?
-      "已恢复当前 PSD 默认 OK-Record 保存目录" :
-      "OK-Record 保存目录已更新";
-    setStatus(formatRecorderStatus(wasPaused ? `${directoryStatus}；暂停录制已结束` : directoryStatus));
     await restoreRecorderState();
     await restoreStepFrameState();
     return nativePath;
@@ -1686,7 +1605,6 @@ async function chooseExportSequenceDir() {
     queuePersistPanelSettings();
     updateHoldSecondsInput(recorderState.exportDurationSeconds);
     updateControlState();
-    setStatus(formatRecorderStatus(`导出源已更新：${resolvedSource.kind === "timeline" ? "录制时间线" : "图片序列"}，${scan.frameCount} 张`));
     return resolvedSource.selectedPath;
   } catch (error) {
     const errorText = formatError(error);
@@ -1721,7 +1639,6 @@ function useCurrentRecordingTimeline() {
   updateHoldSecondsInput(recorderState.exportDurationSeconds);
   updateControlState();
   hideExportNotice();
-  setStatus(formatRecorderStatus("导出源：当前录制时间线"));
 }
 
 async function runScheduledCapture(label, options) {
@@ -1757,7 +1674,7 @@ async function runScheduledCapture(label, options) {
     if (shouldSkipScheduledCapture(options)) {
       skipScheduledCapture();
       if (recordingLoopActive) {
-        scheduleNextCapture(`${label}：没有文档变化，已跳过`);
+        scheduleNextCapture();
       }
       return null;
     }
@@ -1768,7 +1685,6 @@ async function runScheduledCapture(label, options) {
     }
 
     const framePromise = captureFrame({
-      label,
       commandName: "OK-Record 定时采样",
       finalState: getRecordingFinalStateAfterCapture,
       deferHostModalCollision: true,
@@ -1794,7 +1710,6 @@ async function runScheduledCapture(label, options) {
     if (recordingPauseRequested) {
       recordingPauseRequested = false;
       updateControlState();
-      setStatus(formatRecorderStatus("录制已暂停"));
     }
 
     if (recordingLoopActive) {
@@ -1808,7 +1723,7 @@ async function runScheduledCapture(label, options) {
         if (recordingDocumentAway) {
           resumeRecordingAfterDocumentReturn();
         } else {
-          scheduleNextCapture("Recording");
+          scheduleNextCapture();
         }
       } else if (nextContinuity.state === RECORDING_CONTINUITY_STATES.unavailable) {
         deferScheduledCaptureForDocumentContext(label, options, 1);
@@ -1818,7 +1733,6 @@ async function runScheduledCapture(label, options) {
     } else if (recorderState.state === RECORDER_STATES.recording) {
       setRecorderState(recorderDomain.pauseRecordingState(recorderState));
       updateControlState();
-      setStatus(formatRecorderStatus("录制已暂停"));
     }
   } catch (error) {
     if (disposed) {
@@ -1832,8 +1746,18 @@ async function runScheduledCapture(label, options) {
         await stopRecordingAfterDocumentClose({ captureSettled: true });
         return null;
       }
-      if (continuity.state === RECORDING_CONTINUITY_STATES.away) {
+      const away = continuity.state === RECORDING_CONTINUITY_STATES.away;
+      if (recordingPauseRequested && (away || recorderScheduler.isHostModalCollisionError(error))) {
+        recordingPauseRequested = false;
+        setRecorderState({ state: RECORDER_STATES.paused, nextCaptureAt: "" });
+        updateControlState();
+        return null;
+      }
+      if (away && recordingLoopActive) {
+        // The failed modal read has settled. A previous poll may already have marked us away.
+        setRecorderState({ state: RECORDER_STATES.recording, nextCaptureAt: "", lastError: "" });
         suspendRecordingForDocumentSwitch();
+        updateControlState();
         return null;
       }
     }
@@ -1854,8 +1778,7 @@ async function runScheduledCapture(label, options) {
       lastError: formatError(error),
     });
     updateControlState();
-    setStatus(formatRecorderStatus(`${label}失败：${formatError(error)}`));
-    showCaptureFailureNotice(label, error, diagnosticPath);
+    showCaptureFailureNotice(label, error, diagnosticPath, "record");
     throw error;
   }
 }
@@ -1882,11 +1805,11 @@ async function reportCaptureFailure(error, operation) {
   }
 }
 
-function showCaptureFailureNotice(label, error, diagnosticPath) {
+function showCaptureFailureNotice(label, error, diagnosticPath, retryAction) {
   showBlockingNotice(`${label}失败`, [
     formatError(error),
     diagnosticPath ? `诊断日志：${diagnosticPath}` : "诊断日志保存失败，请保留此错误截图",
-  ], "error");
+  ], "error", retryAction);
 }
 
 function shouldDeferScheduledCaptureForIdle(options) {
@@ -1926,7 +1849,6 @@ function deferScheduledCaptureUntilIdle(label) {
     runScheduledCapture(`${label}（等待空闲超时）`, { idleDeadlineExpired: true }).catch(() => {});
   }, maxWaitSeconds * 1000);
   updateControlState();
-  setStatus(formatRecorderStatus(`${label}：等待 Photoshop 空闲后采样`));
 }
 
 function deferScheduledCaptureForHostModal(label, options) {
@@ -1941,7 +1863,6 @@ function deferScheduledCaptureForHostModal(label, options) {
     runScheduledCapture(label, options).catch(() => {});
   }, HOST_MODAL_CAPTURE_RETRY_DELAY_MS);
   updateControlState();
-  setStatus(formatRecorderStatus(`${label}：Photoshop 正在变换或显示模态窗口，等待完成后继续采样`));
 }
 
 function deferScheduledCaptureForDocumentContext(label, options, retryCount) {
@@ -1959,7 +1880,6 @@ function deferScheduledCaptureForDocumentContext(label, options, retryCount) {
     }).catch(() => {});
   }, DOCUMENT_CONTEXT_RECHECK_DELAY_MS);
   updateControlState();
-  setStatus(formatRecorderStatus(`${label}：正在等待 Photoshop 完成文档状态更新`));
 }
 
 function suspendRecordingForDocumentSwitch() {
@@ -1972,7 +1892,6 @@ function suspendRecordingForDocumentSwitch() {
     setRecorderState({ state: RECORDER_STATES.recording, nextCaptureAt: "", lastError: "" });
   }
   updateControlState();
-  setStatus(formatRecorderStatus("已切换到其他文档；等待切回原文档后继续采样"));
 }
 
 function resumeRecordingAfterDocumentReturn() {
@@ -1981,12 +1900,11 @@ function resumeRecordingAfterDocumentReturn() {
   }
   recordingDocumentAway = false;
   detectRecorderDocumentChange("documentReturn");
-  scheduleNextCapture("已切回录制文档；下次到达间隔时采样");
+  scheduleNextCapture();
 }
 
 async function captureStepFrame(options) {
   const core = photoshop.core;
-  const label = options.label;
   const commandName = options.commandName;
   let modalReadCompleted = false;
   let captureStage = "preflight";
@@ -2009,7 +1927,6 @@ async function captureStepFrame(options) {
     requireCaptureContext();
     stepCaptureActive = true;
     updateControlState();
-    setStatus(formatRecorderStatus(`${label}：正在读取原图尺寸合成图...`));
     await waitForPanelRender();
     captureStage = "document-context";
     requireCaptureContext();
@@ -2025,6 +1942,7 @@ async function captureStepFrame(options) {
       },
       createCaptureExecuteAsModalOptions(commandName, {
         targetWidth: 0,
+        manualStep: true,
         documentID,
         documentPath: documentContext.documentPath,
       }),
@@ -2032,37 +1950,16 @@ async function captureStepFrame(options) {
     modalReadCompleted = true;
     captureStage = "document-context";
     requireCaptureContext();
-    captureStage = "copy-pixels";
     const modalMs = elapsedMsSince(modalStartedAtMs);
-    const copyStartedAtMs = nowMs();
-    const arrayBuffer = copyPixelDataToArrayBuffer(capture.pixelData);
-    const copyMs = elapsedMsSince(copyStartedAtMs);
-    capture.pixelData = null;
-    capture.arrayBuffer = arrayBuffer;
-    capture.metadata.byteLength = arrayBuffer.byteLength;
     capture.metadata.outputDir = outputDir;
     capture.metadata.requestId = buildCaptureRequestId();
 
     const captureDiagnostics = createCaptureDiagnostics(capture.timings, {
       targetWidth: 0,
       modalMs,
-      copyMs,
-      nativeWriteMs: 0,
     });
 
     updateControlState();
-    const captureStatusLines = [
-      `${label}：已捕获`,
-      "输出：原图尺寸 PNG 无损步骤图",
-      `尺寸：${capture.metadata.width} x ${capture.metadata.height}`,
-      `缓冲区：${capture.metadata.byteLength} 字节`,
-    ];
-    appendCaptureDiagnosticsLines(captureStatusLines, captureDiagnostics, {
-      targetWidthLabel: formatCaptureTargetWidth(captureDiagnostics.targetWidth),
-    });
-    captureStatusLines.push("正在通过 native addon 写入...");
-    setStatus(captureStatusLines.join("\n"));
-
     const nativeWriteStartedAtMs = nowMs();
     captureStage = "document-context";
     requireCaptureContext();
@@ -2072,6 +1969,7 @@ async function captureStepFrame(options) {
     if (disposed) {
       return result;
     }
+    displayedStepsDir = outputDir;
     setRecorderState({
       stepFrameCount: Number(result.frameCount) || 0,
       lastStepCaptureAt: result.capturedAt || capture.metadata.capturedAt,
@@ -2079,15 +1977,9 @@ async function captureStepFrame(options) {
       lastCaptureDiagnostics: captureDiagnostics,
       lastError: "",
     });
+    if (lastExportNotice?.retryAction === "step") hideExportNotice();
     updateControlState();
 
-    setStatus(buildStepCaptureSuccessStatus({
-      label,
-      result,
-      diagnosticsLines: createCaptureDiagnosticsLines(captureDiagnostics, {
-        targetWidthLabel: formatCaptureTargetWidth(captureDiagnostics.targetWidth),
-      }),
-    }));
     console.log("[OK-Record] capture step frame:", result);
     logCaptureDiagnostics("capture step frame", captureDiagnostics);
     return result;
@@ -2110,7 +2002,6 @@ async function captureStepFrame(options) {
 
 async function captureFrame(options) {
   const core = photoshop.core;
-  const label = options.label;
   const commandName = options.commandName;
   let modalReadCompleted = false;
   let captureStage = "preflight";
@@ -2126,7 +2017,6 @@ async function captureFrame(options) {
 
     setRecorderState({ state: RECORDER_STATES.capturePending, nextCaptureAt: "", lastError: "" });
     updateControlState();
-    setStatus(formatRecorderStatus(`${label}：正在读取文档合成图...`));
 
     const captureStartedAtChangeGeneration = documentChangeGeneration;
     const documentContext = assertActiveRecordingContextStillCurrent();
@@ -2146,45 +2036,23 @@ async function captureFrame(options) {
     if (disposed) {
       return null;
     }
-    captureStage = "copy-pixels";
     const modalMs = elapsedMsSince(modalStartedAtMs);
-    const copyStartedAtMs = nowMs();
-    const arrayBuffer = copyPixelDataToArrayBuffer(capture.pixelData);
-    const copyMs = elapsedMsSince(copyStartedAtMs);
-    capture.pixelData = null;
-    capture.arrayBuffer = arrayBuffer;
-    capture.metadata.byteLength = arrayBuffer.byteLength;
-    capture.metadata.captureTargetWidth = captureTargetWidth;
     const frameQualityPresetId = readFrameQualityPresetFromPanel();
     const frameQualityPreset = getFrameQualityPresetById(frameQualityPresetId);
     Object.assign(capture.metadata, createFrameStorageMetadata(frameQualityPreset));
     const captureDiagnostics = createCaptureDiagnostics(capture.timings, {
       targetWidth: captureTargetWidth,
       modalMs,
-      copyMs,
-      nativeWriteMs: 0,
     });
     const session = ensureActiveSessionForCapture(capture.metadata, documentContext);
 
     capture.metadata.outputDir = outputDir;
     capture.metadata.sessionId = session.sessionId;
+    capture.metadata.documentExtension = recordingContext.getNativeExtension(documentContext.documentPath);
     capture.metadata.requestId = buildCaptureRequestId();
 
     setRecorderState({ state: RECORDER_STATES.writing });
     updateControlState();
-    const captureStatusLines = [
-      `${label}：已捕获`,
-      "录制：时间线",
-      `尺寸：${capture.metadata.width} x ${capture.metadata.height}`,
-      `压缩质量：${formatFrameQualityPreset(frameQualityPresetId)}`,
-      `缓冲区：${capture.metadata.byteLength} 字节`,
-    ].filter(Boolean);
-    appendCaptureDiagnosticsLines(captureStatusLines, captureDiagnostics, {
-      targetWidthLabel: formatCaptureTargetWidth(captureDiagnostics.targetWidth),
-    });
-    captureStatusLines.push("正在通过 native addon 写入...");
-    setStatus(captureStatusLines.join("\n"));
-
     const nativeWriteStartedAtMs = nowMs();
     if (disposed) {
       return null;
@@ -2194,6 +2062,7 @@ async function captureFrame(options) {
     captureDiagnostics.nativeWriteMs = elapsedMsSince(nativeWriteStartedAtMs);
 
     const previousExportFrameCount = getExportFrameCountForProfile();
+    session.documentExtension = capture.metadata.documentExtension;
     session.frameCount = result.frameCount;
     session.lastCaptureAt = result.lastCaptureAt;
     session.sessionPath = result.sessionPath;
@@ -2227,17 +2096,6 @@ async function captureFrame(options) {
     updateHoldSecondsForFrameCountChange(previousExportFrameCount);
     updateControlState();
 
-    setStatus(buildFrameCaptureSuccessStatus({
-      label,
-      result,
-      startedNewSession: false,
-      frameIndexText: formatFrameIndex(result.frameIndex),
-      frameStorageFormatLabel: formatFrameStorageFormat(result.frameStorageFormat, result.frameExtension),
-      frameQualityLabel: formatFrameQualityPreset(result.frameQualityPreset),
-      diagnosticsLines: createCaptureDiagnosticsLines(captureDiagnostics, {
-        targetWidthLabel: formatCaptureTargetWidth(captureDiagnostics.targetWidth),
-      }),
-    }));
     console.log("[OK-Record] capture frame:", result);
     showRecoveryNotice(result);
     logCaptureDiagnostics("capture frame", captureDiagnostics);
@@ -2281,8 +2139,7 @@ function isDocumentReadCaptureFailure(error) {
 
 async function restoreRecorderState() {
   try {
-    if (disposed || recordingLoopActive || isRecorderBusy()) {
-      setStatus(formatRecorderStatus("录制器正在工作"));
+    if (disposed || isRecordingActiveOrPendingPause() || isRecorderBusy()) {
       updateControlState();
       return null;
     }
@@ -2293,14 +2150,13 @@ async function restoreRecorderState() {
       setRecorderState(createClearedRecordingTimelineStatePatch({ state: RECORDER_STATES.idle }));
       updateHoldSecondsForFrameCountChange(previousExportFrameCount);
       updateControlState();
-      setStatus(formatRecorderStatus("就绪"));
       return null;
     }
 
-    setStatus(formatRecorderStatus("正在恢复已完成帧..."));
-
     const outputDir = documentContext.outputDir;
-    const scan = await scanRecordingSessionsForOutputRoot(outputDir);
+    const scan = await scanRecordingSessionsForOutputRoot(outputDir,
+      documentContext.manualProjectOutputDir ? "" : documentContext.documentPath);
+    assertSameCurrentDocument(documentContext);
     if (disposed || recordingLoopActive || isRecorderBusy()) {
       return null;
     }
@@ -2312,7 +2168,6 @@ async function restoreRecorderState() {
       }));
       updateHoldSecondsForFrameCountChange(previousExportFrameCount);
       updateControlState();
-      setStatus(formatRecorderStatus("就绪"));
       return scan;
     }
 
@@ -2330,6 +2185,8 @@ async function restoreRecorderState() {
 
     const session = recordingContext.applyRecordingContextToSession({
       sessionId: activeSessionScan.sessionId,
+      documentExtension: lastFrameMetadata.documentExtension || "",
+      hasDocumentSibling: Boolean(scan.hasDocumentSibling),
       createdAt: "",
       frameCount: Number(activeSessionScan.frameCount),
       lastCaptureAt: lastFrameMetadata.capturedAt,
@@ -2366,21 +2223,19 @@ async function restoreRecorderState() {
     });
     updateHoldSecondsForFrameCountChange(previousExportFrameCount);
     updateControlState();
-    setStatus(formatRecorderStatus("已从完成帧恢复录制时间线"));
     console.log("[OK-Record] recovered session:", scan);
     return scan;
   } catch (error) {
     if (disposed || recordingLoopActive || isRecorderBusy()) {
       return null;
     }
-    setRecorderState({
+    const previousExportFrameCount = getExportFrameCountForProfile();
+    setRecorderState(createClearedRecordingTimelineStatePatch({
       state: RECORDER_STATES.error,
-      nextCaptureAt: "",
       lastError: formatError(error),
-    });
+    }));
+    updateHoldSecondsForFrameCountChange(previousExportFrameCount);
     updateControlState();
-    const message = `录制时间线恢复失败：${formatError(error)}`;
-    setStatus(message);
     console.log("[OK-Record] session restore failed:", error);
     throw error;
   }
@@ -2393,11 +2248,11 @@ async function scanSequenceFrames(framesDir) {
   return await nativeBridge.scanSequence({ framesDir });
 }
 
-async function scanRecordingSessionsForOutputRoot(outputDir) {
+async function scanRecordingSessionsForOutputRoot(outputDir, documentPath = "") {
   if (!outputDir) {
     return null;
   }
-  const result = await nativeBridge.scanRecordings({ outputDir });
+  const result = await nativeBridge.scanRecordings(documentPath ? { outputDir, documentPath } : { outputDir });
   if (!disposed && !isRecorderBusy()) {
     showRecoveryNotice(result);
   }
@@ -2405,6 +2260,7 @@ async function scanRecordingSessionsForOutputRoot(outputDir) {
     const errors = (result.invalidSessions || []).map((session) => session.error).filter(Boolean);
     throw new Error(`录制数据无法自动恢复，原文件已保留：${errors.join("；")}`);
   }
+  recordingContext.assertTimelineUsable(result.activeSession);
   return result;
 }
 
@@ -2451,7 +2307,7 @@ async function resolveExportSequenceSelection(nativePath) {
     return { kind: "directory", selectedPath: nativePath, scan: directScan };
   }
 
-  const selectedBasename = getNativeBasename(nativePath).toLowerCase();
+  const selectedBasename = getNativeBasename(nativePath);
   if (selectedBasename !== "frames") {
     const framesDir = pathPolicy.joinNativePath(nativePath, "frames");
     const scan = await scanSequenceFrames(framesDir);
@@ -2468,6 +2324,7 @@ function createExportSourceStatePatch(source) {
   return {
     exportSourceDir: source.selectedPath,
     exportSourceKind: source.kind,
+    exportSourceExportsDir: scan.exportsDir || "",
     exportSourceOutputDir: source.outputDir || "",
     exportSourceSession: source.kind === "timeline" ? scan : null,
     exportSourceFrameCount: Number(scan.frameCount) || 0,
@@ -2477,42 +2334,47 @@ function createExportSourceStatePatch(source) {
   };
 }
 
+function currentStepsDir() {
+  if (recordingLoopActive && activeRecordingContext) return activeRecordingContext.stepOutputDir;
+  const context = createCurrentRecordingContext();
+  return context.ok ? context.stepOutputDir : "";
+}
+
+function refreshStepCountIfChanged() {
+  if (disposed || !captureNowButtonNode || panelRestorePromise || isRecorderBusy()) return;
+  if (currentStepsDir() !== displayedStepsDir) restoreStepFrameState();
+}
+
+function stopStepCountRefresh() {
+  if (stepRefreshTimer !== null) clearInterval(stepRefreshTimer);
+  stepRefreshTimer = null;
+}
+
 async function restoreStepFrameState() {
+  if (disposed || isRecorderBusy()) return null;
+  const stepsDir = currentStepsDir();
+  if (stepsDir !== displayedStepsDir || !stepsDir) {
+    displayedStepsDir = stepsDir;
+    setRecorderState({ stepFrameCount: 0, lastStepFramePath: "" });
+    updateControlState();
+  }
+  if (!stepsDir) return null;
+
+  // Only the active destination owns the count. A late scan must not overwrite a new capture.
+  const previousPath = recorderState.lastStepFramePath;
+  const stale = () => disposed || isRecorderBusy() || stepsDir !== currentStepsDir() ||
+    stepsDir !== displayedStepsDir || recorderState.lastStepFramePath !== previousPath;
   try {
-    if (disposed || isRecorderBusy()) {
-      return null;
-    }
-    if (!createCurrentRecordingContext().ok) {
-      setRecorderState({
-        stepFrameCount: 0,
-        lastStepFramePath: "",
-        lastError: "",
-      });
-      updateControlState();
-      return null;
-    }
-    const stepsDir = await getStepOutputDirNativePath();
-    if (disposed || isRecorderBusy()) {
-      return null;
-    }
-    const scan = await scanSequenceFrames(stepsDir);
-    if (disposed || isRecorderBusy()) {
-      return null;
-    }
-    if (!scan) {
-      return null;
-    }
+    const scan = await nativeBridge.scanSteps({ framesDir: stepsDir });
+    if (!scan || stale()) return null;
     setRecorderState({
       stepFrameCount: Number(scan.frameCount) || 0,
       lastStepFramePath: scan.lastFramePath || "",
-      lastError: "",
     });
     updateControlState();
     return scan;
   } catch (error) {
-    if (disposed || isRecorderBusy()) {
-      return null;
-    }
+    if (stale()) return null;
     setRecorderState({ lastError: `步骤图恢复失败：${formatError(error)}` });
     updateControlState();
     showExportNotice("步骤图恢复失败", [formatError(error)], "error");
@@ -2565,145 +2427,6 @@ async function restoreExportSourceState() {
   }
 }
 
-async function captureCompositeForFrameRead(executionContext, descriptor) {
-  const imaging = photoshop.imaging;
-  let imageObj = null;
-  let captureStage = "getPixels";
-
-  try {
-    if (executionContext && executionContext.reportProgress) {
-      executionContext.reportProgress({
-        commandName: "正在读取文档像素",
-      });
-    }
-
-    const getPixelsStartedAtMs = nowMs();
-    const active = photoshop.app.activeDocument;
-    const source = active && active.id === descriptor.documentID ? active :
-      Array.from(photoshop.app.documents).find(doc => doc.id === descriptor.documentID);
-    if (!source) throw new Error(DOCUMENT_CONTEXT_CHANGED_MESSAGE);
-    const options = createFrameCapturePixelOptions(descriptor);
-    if (source.mode !== photoshop.constants.DocumentMode.RGB ||
-        source.colorProfileType === photoshop.constants.ColorProfileType.NONE) {
-      options.colorProfile = STANDARD_SRGB_PROFILE;
-    }
-    imageObj = await imaging.getPixels(options);
-    const getPixelsMs = elapsedMsSince(getPixelsStartedAtMs);
-    const imageData = imageObj.imageData;
-    // Validate before getData: reading an
-    // unsupported CMYK buffer can crash Photoshop before JS can catch an error.
-    captureStage = "validate-image-data";
-    assertFrameCaptureImageData(imageData);
-    if (!imageData.colorProfile || (options.colorProfile && imageData.colorProfile !== options.colorProfile)) {
-      throw new Error("Photoshop 未返回预期的 RGB 色彩配置。");
-    }
-    const getDataStartedAtMs = nowMs();
-    captureStage = "getData";
-    const sourcePixelData = await imageData.getData({ chunky: true, fullRange: false });
-    captureStage = "normalize-pixels";
-    const pixelData = normalizeFrameCapturePixels(sourcePixelData, imageData.componentSize);
-    const getDataMs = elapsedMsSince(getDataStartedAtMs);
-    const byteLength = pixelData.byteLength || pixelData.length;
-    const targetWidth = getFrameCaptureTargetWidth(descriptor);
-
-    return {
-      pixelData,
-      timings: {
-        getPixelsMs,
-        getDataMs,
-      },
-      metadata: {
-        capturedAt: new Date().toISOString(),
-        width: imageData.width,
-        height: imageData.height,
-        components: imageData.components,
-        componentSize: 8,
-        pixelFormat: imageData.pixelFormat,
-        colorSpace: imageData.colorSpace || "",
-        colorProfile: imageData.colorProfile,
-        sourceDocumentPath: options.colorProfile ? "" : descriptor.documentPath || "",
-        hasAlpha: Boolean(imageData.hasAlpha),
-        byteLength,
-        captureTargetWidth: targetWidth,
-        boundsJson: serializeSourceBounds(imageObj.sourceBounds),
-      },
-    };
-  } catch (error) {
-    const captureError = error && typeof error === "object" ? error : new Error(String(error));
-    captureError.okRecordCaptureStage = captureStage;
-    throw captureError;
-  } finally {
-    if (imageObj && imageObj.imageData) {
-      imageObj.imageData.dispose();
-    }
-  }
-}
-
-function createFrameCapturePixelOptions(descriptor) {
-  const targetWidth = getFrameCaptureTargetWidth(descriptor);
-  const documentID = Number(descriptor && descriptor.documentID);
-  // Convert the returned snapshot only; never change the source document mode.
-  // PS 25.12 fails when directly converting layered 16-bit composites to 8-bit
-  // with alpha. Read at source depth, then quantize 16-bit values below. Do not
-  // applyAlpha: manual PNG steps must retain their transparency.
-  const options = { colorSpace: "RGB", componentSize: -1 };
-  if (documentID > 0) {
-    options.documentID = documentID;
-  }
-  if (targetWidth <= 0) {
-    return options;
-  }
-  return {
-    ...options,
-    targetSize: {
-      width: targetWidth,
-    },
-  };
-}
-
-function assertFrameCaptureImageData(imageData) {
-  const rgbFormat = (imageData.pixelFormat === "RGB" && imageData.components === 3) ||
-    (imageData.pixelFormat === "RGBA" && imageData.components === 4);
-  if (imageData.colorSpace !== "RGB" || ![8, 16].includes(imageData.componentSize) || !rgbFormat) {
-    const format = JSON.stringify({
-      colorSpace: imageData.colorSpace,
-      pixelFormat: imageData.pixelFormat,
-      components: imageData.components,
-      componentSize: imageData.componentSize,
-    });
-    throw new Error(`Photoshop 未返回可用于录制的 8/16 位 RGB 像素（暂不支持 32 位 HDR 文档）：${format}`);
-  }
-}
-
-function normalizeFrameCapturePixels(source, componentSize) {
-  if (componentSize === 8) {
-    return source;
-  }
-  // getData(fullRange:false) uses Photoshop's 0..32768 range for 16-bit color
-  // and alpha components. This changes precision only, not the color profile.
-  const pixels = new Uint8Array(source.length);
-  for (let index = 0; index < source.length; index += 1) {
-    pixels[index] = Math.min(255, Math.round(source[index] * 255 / 32768));
-  }
-  return pixels;
-}
-
-function getFrameCaptureTargetWidth(descriptor) {
-  const targetWidth = Number(descriptor && descriptor.targetWidth);
-  if (!Number.isFinite(targetWidth)) {
-    return 0;
-  }
-  if (targetWidth <= 0) {
-    return 0;
-  }
-  return clampInteger(
-    targetWidth,
-    0,
-    MIN_EXPORT_MAX_WIDTH,
-    MAX_EXPORT_MAX_WIDTH,
-  );
-}
-
 async function getRecorderOutputDirNativePath() {
   return requireCurrentRecordingContext().outputDir;
 }
@@ -2740,10 +2463,6 @@ function getActiveDocumentDescriptor() {
   }
 }
 
-function getActiveDocumentNativePath() {
-  return getActiveDocumentDescriptor().documentPath;
-}
-
 function createCurrentRecordingContext() {
   return recordingContext.createRecordingContext({
     ...getActiveDocumentDescriptor(),
@@ -2761,7 +2480,9 @@ function requireCurrentRecordingContext() {
 }
 
 function assertSavedDocumentForRecording() {
-  return requireCurrentRecordingContext();
+  const context = requireCurrentRecordingContext();
+  canvasCapture.assertEightBitCaptureDocument(photoshop, photoshop.app.activeDocument);
+  return context;
 }
 
 function requireCurrentRecordingContextForSession(actionLabel) {
@@ -2894,7 +2615,7 @@ function setPaintingTimerState(patch) {
 }
 
 function isRecorderBusy() {
-  return stepCaptureActive || recorderDomain.isRecorderBusy(recorderState);
+  return clearingTimeline || stepCaptureActive || recorderDomain.isRecorderBusy(recorderState);
 }
 
 function isRecordingPaused() {
@@ -3202,25 +2923,6 @@ function updatePanelSettingsInputs() {
   updateCaptureResolutionPresetInput();
 }
 
-function getRecordingStatusContext() {
-  return recordingLoopActive && activeRecordingContext ? activeRecordingContext : createCurrentRecordingContext();
-}
-
-function formatProjectOutputDir() {
-  const context = getRecordingStatusContext();
-  return context.ok ? context.outputDir : "请先保存本地 PSD/PSB 文档";
-}
-
-function formatRecordingsOutputDir() {
-  const context = getRecordingStatusContext();
-  return context.ok ? context.recordingsRootDir : `OK-Record 保存目录下的 ${RECORDINGS_ROOT_DIR_NAME}`;
-}
-
-function formatStepOutputDir() {
-  const context = getRecordingStatusContext();
-  return context.ok ? context.stepOutputDir : `OK-Record 保存目录下的 ${DEFAULT_STEP_OUTPUT_DIR_NAME}`;
-}
-
 function clearScheduledCapture() {
   if (captureTimerId !== null) {
     clearTimeout(captureTimerId);
@@ -3280,7 +2982,7 @@ function stopRecorderHistoryPoll() {
   }
 }
 
-function scheduleNextCapture(message) {
+function scheduleNextCapture() {
   if (disposed) {
     return;
   }
@@ -3296,7 +2998,6 @@ function scheduleNextCapture(message) {
     runScheduledCapture("定时采样").catch(() => {});
   }, delayMs);
   updateControlState();
-  setStatus(formatRecorderStatus(message));
 }
 
 function refreshRecorderDocumentSignature() {
@@ -3333,42 +3034,25 @@ function detectRecorderDocumentChange(eventName) {
 }
 
 function recordPaintingActivity(eventName) {
-  if (!paintingTimerState.enabled) {
-    return;
+  const wasActive = paintingTimerState.active;
+  paintingTimerState = paintingTimerModel.recordPaintingActivityState(paintingTimerState, Date.now(), eventName);
+  paintingTimerActivityPending = true;
+  if (!wasActive) {
+    schedulePaintingTimerIdleTimeout();
+    updatePaintingTimerStatus();
   }
-
-  const nowMs = Date.now();
-  setPaintingTimerState(paintingTimerModel.recordPaintingActivityState(
-    paintingTimerState,
-    nowMs,
-    eventName || "unknown",
-  ));
-  schedulePaintingTimerIdleTimeout();
-  startPaintingTimerTick();
-  updatePaintingTimerStatus();
-  queuePersistPaintingTimerState();
 }
 
-function detectPaintingTimerDocumentChange(eventName) {
-  if (!paintingTimerState.enabled) {
-    return false;
+function detectPaintingTimerDocumentChange() {
+  const previous = paintingTimerDocumentSignature;
+  const current = getActiveDocumentHistorySignature();
+  paintingTimerDocumentSignature = current;
+  // A document switch establishes a new baseline. Only history changes in
+  // the same document count when Photoshop sends no canvas notification.
+  if (previous === current || !previous.includes(":") || !current.includes(":")) return;
+  if (previous.split(":", 1)[0] === current.split(":", 1)[0]) {
+    recordPaintingActivity("historyStateChanged");
   }
-
-  const currentSignature = getActiveDocumentHistorySignature();
-  if (!currentSignature) {
-    return false;
-  }
-  if (!paintingTimerDocumentSignature) {
-    paintingTimerDocumentSignature = currentSignature;
-    return false;
-  }
-  if (currentSignature === paintingTimerDocumentSignature) {
-    return false;
-  }
-
-  paintingTimerDocumentSignature = currentSignature;
-  recordPaintingActivity(eventName || "historyStateChanged");
-  return true;
 }
 
 function getActiveDocumentHistorySignature() {
@@ -3401,6 +3085,13 @@ function schedulePaintingTimerIdleTimeout() {
 
   const delayMs = Math.max(0, paintingTimerState.idleDeadlineAtMs - Date.now());
   paintingTimerIdleTimeoutId = setTimeout(() => {
+    if (disposed || !paintingTimerState.active) return;
+    // A burst of strokes extends one deadline without rebuilding a timer for
+    // every notification. Wake again only if the latest stroke moved it.
+    if (Date.now() < paintingTimerState.idleDeadlineAtMs) {
+      schedulePaintingTimerIdleTimeout();
+      return;
+    }
     finishPaintingTimerActiveSegment(paintingTimerState.idleDeadlineAtMs || Date.now(), PAINTING_TIMER_IDLE_STOP_REASON);
     clearPaintingTimerTimeout();
     updateControlState();
@@ -3421,8 +3112,10 @@ function startPaintingTimerTick() {
     return;
   }
   paintingTimerTickId = setInterval(() => {
-    detectPaintingTimerDocumentChange("historyStateChanged");
+    if (disposed || !paintingTimerState.enabled) return;
+    detectPaintingTimerDocumentChange();
     updatePaintingTimerStatus();
+    if (paintingTimerActivityPending) queuePersistPaintingTimerState();
   }, 1000);
 }
 
@@ -3490,7 +3183,7 @@ function queuePersistPanelSettings() {
     .then(() => writePersistedPanelSettings(snapshot))
     .catch((error) => {
       setRecorderState({ lastError: `设置保存失败：${formatError(error)}` });
-      setStatus(formatRecorderStatus("设置保存失败"));
+      showExportNotice("设置保存失败", [formatError(error)], "error");
     });
 }
 
@@ -3500,23 +3193,29 @@ async function writePersistedPanelSettings(snapshot) {
 }
 
 async function restorePaintingTimerState() {
-  const file = await getPaintingTimerStateFile(false);
+  const initialState = paintingTimerState;
+  const file = await getPluginDataFile(PAINTING_TIMER_STATE_FILENAME, false);
+  if (disposed || paintingTimerState !== initialState) return null;
   if (!file) {
     updatePaintingTimerStatus();
     return null;
   }
 
   const text = await file.read();
+  if (disposed || paintingTimerState !== initialState) return null;
   if (!text || !text.trim()) {
     updatePaintingTimerStatus();
     return null;
   }
 
   const persistedState = paintingTimerModel.parsePersistedPaintingTimerState(text);
+  if (persistedState.enabled) {
+    await ensureDocumentChangeListener();
+    if (disposed || paintingTimerState !== initialState) return null;
+  }
   paintingTimerState = paintingTimerModel.settleRestoredState(persistedState, Date.now());
   updatePaintingTimerInputs();
   if (paintingTimerState.enabled) {
-    await ensureDocumentChangeListener();
     paintingTimerDocumentSignature = getActiveDocumentHistorySignature();
     if (paintingTimerState.active) {
       schedulePaintingTimerIdleTimeout();
@@ -3530,38 +3229,38 @@ async function restorePaintingTimerState() {
 }
 
 function queuePersistPaintingTimerState() {
-  const snapshot = createPersistedPaintingTimerState();
-  paintingTimerPersistPromise = paintingTimerPersistPromise
-    .catch(() => {})
-    .then(() => writePersistedPaintingTimerState(snapshot))
-    .catch((error) => {
-      setPaintingTimerState({ lastError: `计时状态保存失败：${formatError(error)}` });
-      updatePaintingTimerStatus();
-    });
-}
-
-function createPersistedPaintingTimerState() {
-  return paintingTimerModel.createPersistedPaintingTimerState(
-    paintingTimerState,
-    new Date().toISOString(),
-    getPersistedPaintingTimerAccumulatedSeconds(),
-  );
-}
-
-function getPersistedPaintingTimerAccumulatedSeconds() {
-  if (!paintingTimerState.active) {
-    return paintingTimerState.accumulatedSeconds;
+  paintingTimerActivityPending = false;
+  pendingPaintingTimerSnapshot = paintingTimerModel.createPersistedPaintingTimerState(paintingTimerState);
+  if (!paintingTimerPersistPromise) {
+    paintingTimerPersistPromise = writePendingPaintingTimerState();
   }
-  return paintingTimerState.accumulatedSeconds;
+}
+
+async function writePendingPaintingTimerState() {
+  // One write in flight and at most one replacement, even on slow storage.
+  try {
+    while (pendingPaintingTimerSnapshot) {
+      const snapshot = pendingPaintingTimerSnapshot;
+      pendingPaintingTimerSnapshot = null;
+      try {
+        await writePersistedPaintingTimerState(snapshot);
+        paintingTimerSaveFailed = false;
+      } catch (error) {
+        if (!paintingTimerSaveFailed) {
+          console.log("[OK-Record] painting timer save failed:", error);
+          showExportNotice("绘画计时保存失败", [formatError(error)], "error");
+        }
+        paintingTimerSaveFailed = true;
+      }
+    }
+  } finally {
+    paintingTimerPersistPromise = null;
+  }
 }
 
 async function writePersistedPaintingTimerState(snapshot) {
-  const file = await getPaintingTimerStateFile(true);
+  const file = await getPluginDataFile(PAINTING_TIMER_STATE_FILENAME, true);
   await file.write(JSON.stringify(snapshot, null, 2));
-}
-
-async function getPaintingTimerStateFile(createIfMissing) {
-  return getPluginDataFile(PAINTING_TIMER_STATE_FILENAME, createIfMissing);
 }
 
 async function getPluginDataFile(filename, createIfMissing) {
@@ -3585,10 +3284,6 @@ function toFiniteNumber(value, fallbackValue) {
 function clampNumber(value, fallbackValue, minValue, maxValue) {
   const number = toFiniteNumber(value, fallbackValue);
   return Math.min(maxValue, Math.max(minValue, number));
-}
-
-function clampInteger(value, fallbackValue, minValue, maxValue) {
-  return Math.round(clampNumber(value, fallbackValue, minValue, maxValue));
 }
 
 function ensureActiveSessionForCapture(captureMetadata, documentContext) {
@@ -3644,10 +3339,6 @@ function createCaptureGeometry(metadata) {
   };
 }
 
-function formatCaptureGeometry(geometry) {
-  return `${geometry.width} x ${geometry.height}, ${geometry.pixelFormat}, ${geometry.components}x${geometry.componentSize}-bit, ${formatFrameStorageFormat(geometry.frameStorageFormat, geometry.frameExtension)}`;
-}
-
 function buildCaptureRequestId() {
   return `capture_${formatTimestampForId(new Date())}_${Date.now()}`;
 }
@@ -3659,10 +3350,6 @@ function formatTimestampForId(date) {
     .slice(0, 14);
 }
 
-function formatFrameIndex(frameIndex) {
-  return `frame_${String(frameIndex).padStart(6, "0")}`;
-}
-
 function getExportFolderPath() {
   if (recorderState.exportSourceKind === "timeline" && recorderState.exportSourceOutputDir) {
     return pathPolicy.joinNativePath(
@@ -3671,8 +3358,10 @@ function getExportFolderPath() {
     );
   }
   if (recorderState.exportSourceKind === "directory" && recorderState.exportSourceDir) {
-    return pathPolicy.joinNativePath(getExportSequenceRootPath(recorderState.exportSourceDir), "exports");
+    if (!recorderState.exportSourceExportsDir) throw new Error("无法定位所选序列的导出目录，请重新选择序列帧目录。");
+    return recorderState.exportSourceExportsDir;
   }
+  if (recorderState.exportSourceDir) throw new Error("所选导出源无法使用，请重新选择。");
   if (recorderState.activeSession && recorderState.activeSession.sessionPath) {
     return pathPolicy.joinNativePath(recorderState.activeSession.sessionPath, "exports");
   }
@@ -3698,13 +3387,6 @@ function getNativeBasename(nativePath) {
   return separatorIndex >= 0 ? normalized.slice(separatorIndex + 1) : normalized;
 }
 
-function getExportSequenceRootPath(framesDir) {
-  if (getNativeBasename(framesDir).toLowerCase() === "frames") {
-    return getNativeDirname(framesDir);
-  }
-  return framesDir;
-}
-
 function formatPaintingTimerControlLabel() {
   const elapsedSeconds = getPaintingTimerElapsedSeconds();
   if (paintingTimerState.ended) {
@@ -3726,128 +3408,12 @@ function isPaintingTimerIdleStopped() {
   return !paintingTimerState.active && paintingTimerState.lastStopReason === PAINTING_TIMER_IDLE_STOP_REASON;
 }
 
-function formatPaintingTimerState() {
-  if (paintingTimerState.ended) {
-    return "已结束";
-  }
-  if (!paintingTimerState.enabled) {
-    return getPaintingTimerElapsedSeconds() > 0 ? "已暂停" : "未开启";
-  }
-  return paintingTimerState.active ? "计时中" : "等待画布变化";
-}
-
 function formatDurationClock(totalSeconds) {
   const safeSeconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
   const hours = Math.floor(safeSeconds / 3600);
   const minutes = Math.floor((safeSeconds % 3600) / SECONDS_PER_MINUTE);
   const seconds = safeSeconds % SECONDS_PER_MINUTE;
   return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-}
-
-function formatRecorderStatus(message) {
-  const lines = [
-    message,
-    `状态：${formatRecorderState(recorderState.state)}`,
-    `OK-Record 保存目录：${formatProjectOutputDir()}`,
-    `序列帧目录：${formatRecordingsOutputDir()}`,
-    `步骤图目录：${formatStepOutputDir()}`,
-  ];
-
-  if (recorderState.activeSession) {
-    lines.push("录制：时间线");
-    lines.push(`帧数：${recorderState.frameCount}`);
-    if (recorderState.activeSession.captureGeometry) {
-      lines.push(`起始尺寸：${formatCaptureGeometry(recorderState.activeSession.captureGeometry)}`);
-    }
-    if (recorderState.activeSession.frameStorageFormat) {
-      lines.push(`帧格式：${formatFrameStorageFormat(recorderState.activeSession.frameStorageFormat, recorderState.activeSession.frameExtension)}`);
-    }
-    if (recorderState.activeSession.frameQualityPreset) {
-      lines.push(`压缩质量：${formatFrameQualityPreset(recorderState.activeSession.frameQualityPreset)}`);
-    }
-    if (recorderState.activeSession.exportFrameMetadataConsistent === false) {
-      lines.push(`导出警告：录制包含混合格式帧（${recorderState.activeSession.inconsistentFrameName || "未知帧"}）`);
-    }
-    if (recorderState.activeSession.aspectRatioConsistent === false) {
-      lines.push("导出提示：录制包含不同比例帧，导出时需要选择处理方式");
-    }
-  }
-  if (recorderState.lastCaptureAt) {
-    lines.push(`上次采样：${recorderState.lastCaptureAt}`);
-  }
-  if (recorderState.stepFrameCount > 0) {
-    lines.push(`手动采样：${recorderState.stepFrameCount} 张`);
-  }
-  if (recorderState.exportSourceDir) {
-    const sourceLabel = recorderState.exportSourceKind === "timeline" ? "录制时间线" :
-      recorderState.exportSourceKind === "directory" ? "图片序列" : "无法使用";
-    lines.push(`导出源：${sourceLabel}`);
-    lines.push(`导出源目录：${recorderState.exportSourceDir}`);
-    lines.push(`导出源帧数：${recorderState.exportSourceFrameCount || 0}`);
-  }
-  if (recorderState.intervalMinutes) {
-    lines.push(`采样间隔：${formatIntervalMinutes(recorderState.intervalMinutes)}`);
-  }
-  lines.push(`延迟采样：${formatIdleCaptureSettings()}`);
-  lines.push(`质量预设：${formatFrameQualityPreset(recorderState.frameQualityPreset)}`);
-  if (recordingLoopActive || recorderState.documentDirty || recorderState.lastDirtyAt || recorderState.lastSkipAt) {
-    lines.push(`有变化：${recorderState.documentDirty ? "是" : "否"}`);
-  }
-  if (recorderState.lastDirtyAt) {
-    lines.push(`上次变化：${recorderState.lastChangeEvent || "未知"} 于 ${recorderState.lastDirtyAt}`);
-  }
-  if (recorderState.skippedCaptureCount > 0) {
-    lines.push(`已跳过采样：${recorderState.skippedCaptureCount}`);
-  }
-  if (recorderState.lastSkipAt) {
-    lines.push(`上次跳过：${recorderState.lastSkipAt}`);
-  }
-  if (recorderState.exportDurationSeconds && recorderState.exportOutputFps && recorderState.exportMaxWidth) {
-    lines.push(`导出：${formatExportProfile(recorderState.exportDurationSeconds, recorderState.exportOutputFps, recorderState.exportMaxWidth)}`);
-  }
-  if (paintingTimerState.enabled || paintingTimerState.ended || getPaintingTimerElapsedSeconds() > 0) {
-    lines.push(`绘画时长：${formatDurationClock(getPaintingTimerElapsedSeconds())}（${formatPaintingTimerState()}）`);
-  }
-  if (recorderState.nextCaptureAt) {
-    lines.push(`下次采样：${recorderState.nextCaptureAt}`);
-  }
-  if (recorderState.activeSession && recorderState.activeSession.manifestPath) {
-    lines.push(`Manifest: ${recorderState.activeSession.manifestPath}`);
-  }
-  if (recorderState.lastExportPath) {
-    lines.push(`上次导出：${recorderState.lastExportPath}`);
-  }
-  if (recorderState.lastExportProgress) {
-    lines.push(formatExportProgress(recorderState.lastExportProgress));
-  }
-  appendCaptureDiagnosticsLines(lines, recorderState.lastCaptureDiagnostics, {
-    targetWidthLabel: recorderState.lastCaptureDiagnostics ?
-      formatCaptureTargetWidth(recorderState.lastCaptureDiagnostics.targetWidth) :
-      "",
-  });
-  if (recorderState.lastError) {
-    lines.push(`错误：${recorderState.lastError}`);
-  }
-
-  return lines.join("\n");
-}
-
-function nowMs() {
-  if (typeof performance !== "undefined" && performance && typeof performance.now === "function") {
-    return performance.now();
-  }
-  return Date.now();
-}
-
-function elapsedMsSince(startMs) {
-  return roundMilliseconds(nowMs() - startMs);
-}
-
-function roundMilliseconds(value) {
-  if (!Number.isFinite(value)) {
-    return 0;
-  }
-  return Math.max(0, Math.round(value * 100) / 100);
 }
 
 function createCaptureDiagnostics(modalTimings, overrides) {
@@ -3858,13 +3424,9 @@ function createCaptureDiagnostics(modalTimings, overrides) {
     modalMs: roundMilliseconds(values.modalMs),
     getPixelsMs: roundMilliseconds(timings.getPixelsMs),
     getDataMs: roundMilliseconds(timings.getDataMs),
-    copyMs: roundMilliseconds(values.copyMs),
+    copyMs: roundMilliseconds(timings.copyMs),
     nativeWriteMs: roundMilliseconds(values.nativeWriteMs),
   };
-}
-
-function formatCaptureTargetWidth(targetWidth) {
-  return targetWidth > 0 ? formatCaptureResolutionPreset(targetWidth) : "原始尺寸";
 }
 
 function getFrameQualityPresetById(id) {
@@ -3957,57 +3519,6 @@ function formatRecorderState(state) {
   }
 }
 
-function copyPixelDataToArrayBuffer(pixelData) {
-  let source = null;
-
-  if (pixelData instanceof ArrayBuffer) {
-    source = new Uint8Array(pixelData);
-  } else if (ArrayBuffer.isView(pixelData)) {
-    source = new Uint8Array(pixelData.buffer, pixelData.byteOffset, pixelData.byteLength);
-  } else {
-    throw new Error("Unsupported pixel buffer type from imaging.getPixels()");
-  }
-
-  const copy = new Uint8Array(source.byteLength);
-  copy.set(source);
-  return copy.buffer;
-}
-
-function formatIntervalMinutes(intervalMinutes) {
-  return formatIntervalSeconds(getIntervalTotalSeconds(intervalMinutes));
-}
-
-function formatIdleCaptureSettings() {
-  if (recorderState.idleCaptureDelaySeconds <= 0 || recorderState.idleCaptureMaxWaitSeconds <= 0) {
-    return "0 秒（立刻采样）";
-  }
-  return `${formatSecondsValue(recorderState.idleCaptureDelaySeconds)} 秒后空闲采样，最长等待 ${formatSecondsValue(recorderState.idleCaptureMaxWaitSeconds)} 秒`;
-}
-
-function formatExportProfile(durationSeconds, outputFps, maxWidth) {
-  const frameCount = getExportFrameCountForProfile();
-  const timing = exportProfileModel.calculateExportTiming(durationSeconds, frameCount, outputFps);
-  const fields = [
-    `目标 ${formatIntervalSeconds(durationSeconds)}`,
-  ];
-  if (frameCount > 0) {
-    fields.push(`源帧约 ${formatNumberValue(timing.sequenceFramesPerSecond)} 张/秒`);
-    fields.push(`每张源帧约 ${formatSecondsValue(timing.sourceHoldSeconds)} 秒`);
-    if (timing.samplingApplied) {
-      fields.push(`均匀抽帧 ${timing.sourceFrameCount} -> ${timing.exportedFrameCount}`);
-      fields.push(`代表帧约 ${formatSecondsValue(timing.exportedHoldSeconds)} 秒`);
-    } else if (timing.outputFramesPerSequenceFrame >= 1) {
-      fields.push(`每张约 ${formatNumberValue(timing.outputFramesPerSequenceFrame)} 个视频帧`);
-    } else {
-      fields.push("每张不足 1 个视频帧");
-    }
-  }
-  fields.push(`${outputFps} fps`);
-  fields.push(`压缩 ${formatFrameQualityPreset(recorderState.frameQualityPreset)}`);
-  fields.push(`分辨率 ${formatCaptureResolutionPreset(maxWidth)}`);
-  return fields.join("，");
-}
-
 function parseRecoveredFrameMetadata(metadataJson) {
   if (!metadataJson || typeof metadataJson !== "string") {
     throw new Error("Recovered frame metadata is empty");
@@ -4024,20 +3535,19 @@ function handleExportProfileChange() {
   try {
     readExportProfileFromPanel();
     updateCaptureResolutionPresetInput();
-    setStatus(formatRecorderStatus("导出设置已更新"));
   } catch (error) {
-    setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus("导出设置无效"));
+    updateExportDurationInputs(recorderState.exportDurationSeconds);
+    updateHoldSecondsInput(recorderState.exportDurationSeconds);
+    showAlertNotice("导出设置无效，已恢复上次的值", [formatError(error)]);
   }
 }
 
 function handleFrameQualityPresetChange() {
   try {
-    const frameQualityPreset = readFrameQualityPresetFromPanel();
-    setStatus(formatRecorderStatus(`压缩质量已更新：${formatFrameQualityPreset(frameQualityPreset)}`));
+    readFrameQualityPresetFromPanel();
   } catch (error) {
-    setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus("压缩质量无效"));
+    updateFrameQualityPresetInput();
+    showAlertNotice("压缩质量无效", [formatError(error)]);
   }
 }
 
@@ -4050,10 +3560,9 @@ function handleCaptureResolutionPresetChange() {
     });
     queuePersistPanelSettings();
     updateCaptureResolutionPresetInput();
-    setStatus(formatRecorderStatus(`分辨率预设已更新：${preset.label}`));
   } catch (error) {
-    setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus("分辨率预设无效"));
+    updateCaptureResolutionPresetInput();
+    showAlertNotice("分辨率预设无效", [formatError(error)]);
   }
 }
 
@@ -4062,10 +3571,9 @@ function handleIntervalChange() {
     const intervalMinutes = readIntervalMinutesFromPanel();
     setRecorderState({ intervalMinutes, lastError: "" });
     queuePersistPanelSettings();
-    setStatus(formatRecorderStatus("采样间隔已更新"));
   } catch (error) {
-    setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus("采样间隔无效"));
+    updateIntervalInputs();
+    showAlertNotice("采样间隔无效", [formatError(error)]);
   }
 }
 
@@ -4091,7 +3599,6 @@ function handleHoldSecondsChange() {
         lastError: "",
       });
       queuePersistPanelSettings();
-      setStatus(formatRecorderStatus("导出设置已更新"));
       return;
     }
 
@@ -4102,10 +3609,10 @@ function handleHoldSecondsChange() {
 
     updateExportDurationInputs(durationSeconds);
     readExportProfileFromPanel();
-    setStatus(formatRecorderStatus("导出设置已更新"));
   } catch (error) {
-    setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus("导出设置无效"));
+    updateExportDurationInputs(recorderState.exportDurationSeconds);
+    updateHoldSecondsInput(recorderState.exportDurationSeconds);
+    showAlertNotice("导出设置无效，已恢复上次的值", [formatError(error)]);
   }
 }
 
@@ -4117,10 +3624,9 @@ function handleIdleCaptureSettingsChange() {
       lastError: "",
     });
     queuePersistPanelSettings();
-    setStatus(formatRecorderStatus("延迟采样设置已更新"));
   } catch (error) {
-    setRecorderState({ lastError: formatError(error) });
-    setStatus(formatRecorderStatus("延迟采样设置无效"));
+    updateIdleCaptureInputs();
+    showAlertNotice("延迟采样设置无效", [formatError(error)]);
   }
 }
 
@@ -4141,20 +3647,16 @@ function handlePaintingTimerTimeoutChange() {
     }
     updatePaintingTimerStatus();
     queuePersistPaintingTimerState();
-    setStatus(formatRecorderStatus("绘画计时设置已更新"));
   } catch (error) {
     setPaintingTimerState({ lastError: formatError(error) });
     updatePaintingTimerStatus();
-    setStatus(formatRecorderStatus("绘画计时设置无效"));
+    updatePaintingTimerInputs();
+    showAlertNotice("绘画计时设置无效", [formatError(error)]);
   }
 }
 
-
-
-
-
-
 function resetPanelNodeReferences() {
+  stopStepCountRefresh();
   exportNoticeNode = null;
   exportNoticeTitleNode = null;
   exportNoticeBodyNode = null;
@@ -4231,9 +3733,6 @@ function assignPanelNodeReferences(refs) {
   paintingTimerDisplayButtonNode = refs.paintingTimerDisplayButtonNode || null;
 }
 
-
-
-
 function getRecordingButtonViewState() {
   if (recorderState.state === RECORDER_STATES.error && recorderState.lastError) {
     return { indicator: "error", labelText: "录制失败" };
@@ -4302,9 +3801,8 @@ function getPaintingTimerActionLabel() {
   return `${timerToggleLabel}；Alt+点击结束并显示绘画总时长`;
 }
 
-
 async function toggleRecording() {
-  if (recordingPauseRequested && isRecorderBusy()) {
+  if (preparingRecording || clearingTimeline || (recordingPauseRequested && isRecorderBusy())) {
     return;
   }
   if (isRecordingPaused()) {
@@ -4320,7 +3818,7 @@ async function toggleRecording() {
 
 async function togglePaintingTimer() {
   if (paintingTimerState.ended) {
-    resetPaintingTimer({ announce: false });
+    resetPaintingTimer();
   }
   if (paintingTimerState.enabled) {
     stopPaintingTimer();
@@ -4410,22 +3908,15 @@ function renderPanel() {
   updateControlState();
   renderExportProgress();
   if (lastExportNotice) {
-    showExportNotice(lastExportNotice.title, lastExportNotice.lines, lastExportNotice.tone);
+    showExportNotice(lastExportNotice.title, lastExportNotice.lines, lastExportNotice.tone, lastExportNotice.retryAction);
   }
 }
 
-function setStatus(message) {
+function showExportNotice(title, lines, tone = "success", retryAction = "") {
   if (disposed) {
     return;
   }
-  latestStatusMessage = String(message || "");
-}
-
-function showExportNotice(title, lines, tone = "success") {
-  if (disposed) {
-    return;
-  }
-  lastExportNotice = { title, lines, tone };
+  lastExportNotice = { title, lines, tone, retryAction };
   panelView.showExportNotice({
     exportNoticeNode,
     exportNoticeTitleNode,
@@ -4433,8 +3924,8 @@ function showExportNotice(title, lines, tone = "success") {
   }, title, lines, tone);
 }
 
-function showBlockingNotice(title, lines, tone = "success") {
-  showExportNotice(title, lines, tone);
+function showBlockingNotice(title, lines, tone = "success", retryAction = "") {
+  showExportNotice(title, lines, tone, retryAction);
   showAlertNotice(title, lines);
 }
 
@@ -4481,7 +3972,7 @@ function updateControlState() {
   if (disposed) {
     return;
   }
-  const busy = isRecorderBusy();
+  const busy = isRecorderBusy() || preparingRecording;
   const paused = isRecordingPaused();
   const activeRecordingSession = isRecordingActiveOrPendingPause();
   const recordingWriteActive = recordingLoopActive ||
@@ -4511,7 +4002,7 @@ function updateControlState() {
     openStepOutputDirButtonNode.disabled = busy;
   }
   if (clearRecordingTimelineButtonNode) {
-    clearRecordingTimelineButtonNode.disabled = busy;
+    clearRecordingTimelineButtonNode.disabled = busy || recordingDocumentAway || recordingPauseRequested;
   }
   if (startRecordingButtonNode) {
     setButtonClassName(
@@ -4526,7 +4017,7 @@ function updateControlState() {
         (activeRecordingSession ? "暂停录制" : "开始录制"));
     startRecordingButtonNode.title = recordingActionLabel;
     startRecordingButtonNode.setAttribute("aria-label", recordingActionLabel);
-    setControlDisabled(startRecordingButtonNode, busy && (!activeRecordingSession || (stepCaptureActive && !recordingLoopActive)));
+    setControlDisabled(startRecordingButtonNode, clearingTimeline || preparingRecording || busy && (!activeRecordingSession || (stepCaptureActive && !recordingLoopActive)));
   }
   if (captureNowButtonNode) {
     setButtonClassName(
@@ -4590,23 +4081,8 @@ function updateControlState() {
     exportButtonNode.setAttribute("aria-busy", String(exportInProgress));
   }
   if (openExportFolderButtonNode) {
-    openExportFolderButtonNode.disabled = busy ||
+    openExportFolderButtonNode.disabled = busy || (Boolean(recorderState.exportSourceDir) && !recorderState.exportSourceKind) ||
       (!recorderState.exportSourceDir && !recorderState.activeSession && !recorderState.lastExportPath);
     setButtonClassName(openExportFolderButtonNode);
   }
-}
-
-function serializeSourceBounds(bounds) {
-  if (!bounds) {
-    return "";
-  }
-
-  const right = bounds.right !== undefined ? bounds.right : bounds.left + bounds.width;
-  const bottom = bounds.bottom !== undefined ? bounds.bottom : bounds.top + bounds.height;
-  return JSON.stringify({
-    left: bounds.left,
-    top: bounds.top,
-    right,
-    bottom,
-  });
 }

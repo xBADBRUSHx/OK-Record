@@ -138,6 +138,11 @@ std::vector<CommittedFrameRecord> CollectCommittedFrames(
 TailRecoveryResult RecoverDamagedCommittedTail(
     const fs::path& framesDir,
     const std::atomic_bool* cancelled = nullptr);
+// This snapshot belongs to one storage operation. Revalidate the disk on the next call.
+std::vector<CommittedFrameRecord> RecoverAndCollectCommittedFrames(
+    const fs::path& framesDir,
+    TailRecoveryResult& recovery,
+    const std::atomic_bool* cancelled = nullptr);
 void ClearRecordingTimeline(const fs::path& sessionRoot);
 PreservedWriteArtifacts PreserveUncommittedWriteArtifacts(
     const fs::path& framesDir, uint32_t frameIndex);

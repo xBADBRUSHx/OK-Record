@@ -70,7 +70,7 @@ ProcessArgument ImageSequencePattern(const fs::path& directory, const std::strin
     return pattern + fs::path("frame_%06d" + extension).native();
 }
 
-uint32_t CalculateMaxExportedFrameCount(double targetDurationSeconds, uint32_t outputFps) {
+uint32_t CalculateEncodedFrameCount(double targetDurationSeconds, uint32_t outputFps) {
     if (!std::isfinite(targetDurationSeconds) || targetDurationSeconds <= 0.0) {
         throw std::runtime_error("Export targetDurationSeconds must be greater than zero");
     }
@@ -78,7 +78,7 @@ uint32_t CalculateMaxExportedFrameCount(double targetDurationSeconds, uint32_t o
         throw std::runtime_error("Export outputFps must be greater than zero");
     }
 
-    const double rawFrameCount = std::floor((targetDurationSeconds * static_cast<double>(outputFps)) + 0.0000001);
+    const double rawFrameCount = std::round(targetDurationSeconds * outputFps);
     if (rawFrameCount < 1.0) {
         return 1;
     }
@@ -462,8 +462,9 @@ static std::string BuildExportFilter(const ExportFrameSet& frameSet, const Frame
         if (jpegSource->width != frameSet.outputWidth || jpegSource->height != frameSet.outputHeight)
             filter << "scale=" << frameSet.outputWidth << ":" << frameSet.outputHeight
                 << ":in_range=full:out_range=full:in_color_matrix=bt601:out_color_matrix=bt601,";
-        // WIC stores these sRGB samples as full-range JFIF Y'CbCr (BT.601 matrix).
-        filter << "colorspace=all=bt709:iprimaries=bt709:itrc=srgb:ispace=bt470bg:irange=pc:range=tv:format=yuv420p";
+        // Convert full-range JFIF Y'CbCr (BT.601 matrix) without changing the sRGB tone curve.
+        filter << "colorspace=space=bt709:primaries=bt709:trc=srgb:range=tv:format=yuv420p"
+            ":ispace=bt470bg:iprimaries=bt709:itrc=srgb:irange=pc";
         return filter.str();
     }
     filter << "scale=" << frameSet.outputWidth << ":" << frameSet.outputHeight;
@@ -483,9 +484,10 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
     if (frameSet.frames.empty()) {
         throw std::runtime_error("Export frame set is empty");
     }
-    if (!std::isfinite(request.targetDurationSeconds) || request.targetDurationSeconds <= 0.0) {
-        throw std::runtime_error("Export targetDurationSeconds must be greater than zero");
-    }
+    // Sampling and encoding share the same budget. If the last output
+    // slot rounds up, keep the source frame that can occupy it.
+    const uint32_t expectedFrames = CalculateEncodedFrameCount(request.targetDurationSeconds, request.outputFps);
+    const double actualDurationSeconds = static_cast<double>(expectedFrames) / request.outputFps;
 
     const fs::path ffmpegPath = ResolveFfmpegPath();
     const std::string exportId =
@@ -505,21 +507,15 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
         throw std::runtime_error("Export staged input already exists: " + PathToUtf8(stagedInputDir));
     }
 
-    const uint32_t sourceFrameCount = static_cast<uint32_t>(frameSet.frames.size());
-    const uint32_t maxExportedFrameCount = CalculateMaxExportedFrameCount(request.targetDurationSeconds, request.outputFps);
+    const uint32_t eligibleFrameCount = static_cast<uint32_t>(frameSet.frames.size());
     // Selection borrows records only for this synchronous call; frameSet is not mutated.
-    const auto exportFrames = SelectRepresentativeFrames(frameSet.frames, maxExportedFrameCount);
+    const auto exportFrames = SelectRepresentativeFrames(frameSet.frames, expectedFrames);
     if (exportFrames.empty()) {
         throw std::runtime_error("Export representative frame set is empty");
     }
     const uint32_t exportedFrameCount = static_cast<uint32_t>(exportFrames.size());
-    const double holdSeconds = request.targetDurationSeconds / static_cast<double>(exportedFrameCount);
-    if (!std::isfinite(holdSeconds) || holdSeconds <= 0.0) {
-        throw std::runtime_error("Export calculated holdSeconds must be greater than zero");
-    }
-    const bool samplingApplied = exportedFrameCount < sourceFrameCount;
+    const uint32_t skippedFrameCount = eligibleFrameCount - exportedFrameCount;
     const bool rawInput = IsRawFrameStorage(frameSet.storageSpec);
-    const auto expectedFrames = static_cast<uint32_t>(std::max(1LL, std::llround(request.targetDurationSeconds * request.outputFps)));
     const std::string inputRate = std::to_string(static_cast<uint64_t>(exportedFrameCount) * request.outputFps) +
         "/" + std::to_string(expectedFrames);
     // The bundled image2 demuxer requires seekable numbered files.
@@ -560,7 +556,7 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
                 const auto name = FormatFrameName(stagedIndex++);
                 try {
                     if (directJpeg) fs::copy_file(frame->framePath, stagedInputDir / (name + inputExtension));
-                    else assumedSrgb += colors.WriteRec709Png(*frame, rawInput, stagedInputDir / (name + kPngFrameExtension),
+                    else assumedSrgb += colors.WriteSrgbPng(*frame, rawInput, stagedInputDir / (name + kPngFrameExtension),
                         frameSet.outputWidth, frameSet.outputHeight, frameSet.padToOutput, cancelled);
                 } catch (const std::exception& error) {
                     CheckExportCancelled(cancelled);
@@ -583,9 +579,9 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
             MakeProcessArgument(inputRate),
         };
         if (!directJpeg) command.insert(command.end(), {
-            // WIC wrote full-range Rec.709 RGB samples; image2 gets their exact transfer here.
+            // Staged PNG samples use full-range sRGB.
             MakeProcessArgument("-color_primaries"), MakeProcessArgument("bt709"),
-            MakeProcessArgument("-color_trc"), MakeProcessArgument("bt709"),
+            MakeProcessArgument("-color_trc"), MakeProcessArgument("iec61966-2-1"),
             MakeProcessArgument("-colorspace"), MakeProcessArgument("rgb"),
             MakeProcessArgument("-color_range"), MakeProcessArgument("pc"),
         });
@@ -612,7 +608,7 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
             MakeProcessArgument("-c:v"),
             MakeProcessArgument("libx264"),
             MakeProcessArgument("-color_primaries"), MakeProcessArgument("bt709"),
-            MakeProcessArgument("-color_trc"), MakeProcessArgument("bt709"),
+            MakeProcessArgument("-color_trc"), MakeProcessArgument("iec61966-2-1"),
             MakeProcessArgument("-colorspace"), MakeProcessArgument("bt709"),
             MakeProcessArgument("-color_range"), MakeProcessArgument("tv"),
             MakeProcessArgument("-crf"),
@@ -627,7 +623,6 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
         });
 
         CheckExportCancelled(cancelled);
-        const double targetDurationSeconds = static_cast<double>(exportedFrameCount) * holdSeconds;
         if (reportProgress) reportProgress({ExportPhase::Encoding, {}});
         auto nextProgressRead = std::chrono::steady_clock::now();
         const uint32_t exitCode = RunProcessToLog(ffmpegPath, command, logPath, cancelled, [&] {
@@ -636,7 +631,7 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
             nextProgressRead = now + std::chrono::milliseconds(250);
             // The file is created by FFmpeg after process startup.
             if (!fs::exists(progressPath)) return;
-            const auto progress = ParseFfmpegProgressFile(progressPath, targetDurationSeconds,
+            const auto progress = ParseFfmpegProgressFile(progressPath, request.targetDurationSeconds,
                 expectedFrames);
             if (progress.parsed) reportProgress({
                 progress.status == "end" ? ExportPhase::Finishing : ExportPhase::Encoding, progress});
@@ -656,24 +651,24 @@ NativeFfmpegExportResult RunNativeFfmpegExport(
         }
         const FfmpegExportProgress progress = ParseFfmpegProgressFile(
             progressPath,
-            targetDurationSeconds,
+            request.targetDurationSeconds,
             expectedFrames);
         if (!progress.parsed || progress.status != "end" || progress.frame != expectedFrames)
             throw std::runtime_error("FFmpeg export failed to encode the complete timeline. Log: " + PathToUtf8(logPath));
-        result = {
-            ffmpegPath,
-            finalOutputPath,
-            logPath,
-            progressPath,
-            filter,
-            holdSeconds,
-            targetDurationSeconds,
-            sourceFrameCount,
-            exportedFrameCount,
-            sourceFrameCount - exportedFrameCount,
-            samplingApplied,
-            progress,
-        };
+        result.ffmpegPath = ffmpegPath;
+        result.outputPath = finalOutputPath;
+        result.logPath = logPath;
+        result.progressPath = progressPath;
+        result.filter = filter;
+        result.holdSeconds = actualDurationSeconds / exportedFrameCount;
+        result.targetDurationSeconds = request.targetDurationSeconds;
+        result.actualDurationSeconds = actualDurationSeconds;
+        result.sourceFrameCount = eligibleFrameCount + frameSet.aspectExcludedFrameCount;
+        result.aspectExcludedFrameCount = frameSet.aspectExcludedFrameCount;
+        result.exportedFrameCount = exportedFrameCount;
+        result.skippedFrameCount = skippedFrameCount;
+        result.samplingApplied = skippedFrameCount != 0;
+        result.progress = progress;
         if (reportProgress) reportProgress({ExportPhase::Finishing, progress});
         CheckExportCancelled(cancelled);
         fs::rename(tempOutputPath, finalOutputPath);

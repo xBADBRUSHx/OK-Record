@@ -231,6 +231,7 @@ int main() {
         const fs::path gappedTimelineFramesDir = gappedTimelineRoot / "frames";
         WriteCommittedFrame(gappedTimelineFramesDir, 1);
         WriteCommittedFrame(gappedTimelineFramesDir, 3);
+        WriteText(gappedTimelineRoot / "manifest.json", "retained manifest");
         const ok_record::RecordingSessionScanSummary gappedScan = ok_record::ScanRecordingSessions(gappedTimelineRoot);
         const ok_record::RecordingSessionScanResult& gappedTimeline = gappedScan.sessions.front();
         assert(gappedTimeline.frameCount == 2);
@@ -239,6 +240,23 @@ int main() {
         assert(!gappedTimeline.exportable);
         assert(gappedTimeline.firstMissingFrameIndex == 2);
         assert(gappedTimeline.exportBlockReason.find("not contiguous") != std::string::npos);
+
+        ExpectThrowsContaining([](const fs::path& path) {
+            ok_record::TailRecoveryResult recovery;
+            (void)ok_record::FindNextFrameIndex(ok_record::RecoverAndCollectCommittedFrames(path, recovery));
+        }, gappedTimelineFramesDir, "missing committed frame 2");
+        assert(ReadText(gappedTimelineRoot / "manifest.json") == "retained manifest");
+        assert(fs::exists(gappedTimelineFramesDir / "frame_000003.jpg"));
+        assert(!fs::exists(gappedTimelineRoot / "recovery"));
+        WriteCommittedFrame(gappedTimelineFramesDir, 2);
+        ok_record::TailRecoveryResult gapRecovery;
+        const auto restored = ok_record::RecoverAndCollectCommittedFrames(gappedTimelineFramesDir, gapRecovery);
+        assert(ok_record::FindNextFrameIndex(restored) == 4);
+        assert(restored.size() == 3 && gapRecovery.frames.empty());
+        WriteBytes(gappedTimelineFramesDir / "frame_000003.jpg", 1);
+        const auto afterExternalDamage = ok_record::RecoverAndCollectCommittedFrames(gappedTimelineFramesDir, gapRecovery);
+        assert(afterExternalDamage.size() == 2 && gapRecovery.frames.size() == 1);
+        assert(fs::exists(gapRecovery.quarantineDir / "frames" / "frame_000003.jpg"));
 
         const fs::path missingInitialRoot = root / "missing-initial-recordings";
         const fs::path missingInitialFramesDir = missingInitialRoot / "frames";

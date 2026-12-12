@@ -129,3 +129,16 @@ assert.strictEqual(exportProfile.normalizeMaxWidth(1), contract.export.minMaxWid
 assert.strictEqual(exportProfile.normalizeMaxWidth(999999), contract.export.maxMaxWidth);
 assert.strictEqual(exportProfile.normalizeCrf(-5), 0);
 assert.strictEqual(exportProfile.normalizeCrf(99), 51);
+
+for (const [seconds, expected] of [[1.01, 30], [1.02, 31], [1.05, 32]]) {
+  const timing = exportProfile.calculateExportTiming(seconds, 31, 30);
+  assert.strictEqual(timing.maxExportedFrameCount, expected);
+  assert.strictEqual(timing.exportedFrameCount, Math.min(31, expected));
+  assert.strictEqual(timing.skippedFrameCount, Math.max(0, 31 - expected));
+}
+const tied = exportProfile.getAspectRatioChoices(JSON.stringify([
+  { ratio: "16:9", frameCount: 2 }, { ratio: "1:1", frameCount: 1 }, { ratio: "9:16", frameCount: 2 },
+]));
+assert.strictEqual(tied.total, 5);
+assert.deepStrictEqual(tied.candidates.map(group => group.ratio), ["16:9", "9:16"]);
+assert.throws(() => exportProfile.getAspectRatioChoices("[]"), /画幅/);

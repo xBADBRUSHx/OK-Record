@@ -1,5 +1,6 @@
 #pragma once
 
+#include "aspect_ratio.h"
 #include "export_runner.h"
 #include "storage_recovery.h"
 
@@ -20,12 +21,14 @@ struct TimelineExportFrameSetRequest {
     std::string outputDir;
     std::string aspectRatioMode = "strict";
     uint32_t maxWidth = 1920;
+    std::string aspectRatioKey;
 };
 
 struct SequenceExportFrameSetRequest {
     std::string framesDir;
     std::string aspectRatioMode = "strict";
     uint32_t maxWidth = 1920;
+    std::string aspectRatioKey;
 };
 
 struct SequenceFrameRecord {
@@ -37,16 +40,11 @@ struct SequenceFrameRecord {
     std::string frameExtension;
 };
 
-struct ImageDimensions {
-    uint32_t width = 0;
-    uint32_t height = 0;
-};
-
-struct ExportAspectGroup {
-    std::string key;
+struct StepFrameSummary {
     uint32_t frameCount = 0;
-    uint32_t maxWidth = 0;
-    uint32_t maxHeight = 0;
+    uint32_t lastFrameIndex = 0;
+    fs::path lastFramePath;
+    uint32_t NextIndex() const;
 };
 
 struct RecordingProjectInspection {
@@ -60,22 +58,20 @@ RecordingProjectInspection InspectRecordingProjectPath(const fs::path& selectedP
 bool IsSupportedAspectRatioMode(const std::string& mode);
 std::string FormatStepFrameName(uint32_t frameIndex);
 bool ParseStepFrame(const fs::path& framePath, SequenceFrameRecord& record);
-std::vector<SequenceFrameRecord> CollectStepFrames(const fs::path& framesDir);
+StepFrameSummary ScanStepFrames(const fs::path& framesDir);
 std::vector<SequenceFrameRecord> CollectExportableSequenceFrames(
     const fs::path& framesDir,
     const std::atomic_bool* cancelled = nullptr);
-uint32_t FindNextStepFrameIndex(const fs::path& framesDir);
 FrameStorageSpec GetSequenceFrameStorageSpec(const SequenceFrameRecord& frame);
 fs::path GetSequenceExportRoot(const fs::path& framesDir);
 uint32_t MakeEvenDimension(uint32_t value);
-std::string BuildAspectRatioKey(uint32_t width, uint32_t height);
-void AddExportAspectGroupFrame(std::vector<ExportAspectGroup>& groups, uint32_t width, uint32_t height);
-ExportAspectGroup SelectMajorityAspectGroup(std::vector<ExportAspectGroup> groups);
-std::string BuildExportAspectGroupsJson(std::vector<ExportAspectGroup> groups);
-ImageDimensions ReadEncodedImageDimensions(const fs::path& imagePath);
+AspectRatioSummary AnalyzeSequenceFrames(
+    const std::vector<SequenceFrameRecord>& frames,
+    std::vector<ExportFrame>* exportFrames = nullptr,
+    const std::atomic_bool* cancelled = nullptr);
 ExportFrameSet BuildTimelineExportFrameSet(
     const TimelineExportFrameSetRequest& request,
-    const TailRecoveryResult* completedRecovery = nullptr,
+    TailRecoveryResult* recovery = nullptr,
     const std::atomic_bool* cancelled = nullptr);
 ExportFrameSet BuildSequenceExportFrameSet(
     const SequenceExportFrameSetRequest& request,

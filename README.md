@@ -10,7 +10,7 @@ OK-Record 是一个 Photoshop 延时录制面板，用来把长时间绘画过�
 
 普通用户请从 GitHub Releases 下载 `.ccx` 安装文件：
 
-[Win OK-Record v1.1.3](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.3)
+[Win OK-Record v1.1.4](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.4)
 
 图文使用说明：[OK-Record 使用说明](https://xbadbrushx.github.io/OK-Record/)
 
@@ -25,11 +25,13 @@ OK-Record 是一个 Photoshop 延时录制面板，用来把长时间绘画过�
 
 作者目前没有 macOS 开发环境，无法部署和测试 macOS 版本。macOS 用户需要下载源代码自行适配、构建和测试。
 
-## v1.1.3 更新
+## v1.1.4 更新
 
-- 未打开本地 PSD/PSB 时，指定保存目录会提示先打开或保存本地文件。选择或打开目录失败时会显示具体原因。
-- Windows 原生组件改为静态链接 Microsoft C++ 运行库，减少安装依赖。
-
+- 延时录制仅支持本地 8 位/通道 PSD、PSB。录制中改为 16 位或 32 位会停止采样，原画稿和已录帧会保留。16 位画稿仍可手动保存 8 位 PNG 步骤图。
+- 4K 按长边限制在 3840 像素以内，小图保持原尺寸。改进 sRGB 和 P3 画稿的明暗与色彩处理，手动步骤图保留透明度。
+- 修复切换文档、暂停和恢复时的录制状态。步骤图数量跟随当前目录。重试成功后会收起对应的失败提示。
+- 同名 PSD 和 PSB 共用目录时会先确认。录制时间线缺帧时会提示位置并阻止续写，清空前会核对文档和目录。
+- 改进混合画幅的选择、导出帧数和时长计算，减少长时间线的重复读取和绘画计时的频繁写入。
 
 ## 主要功能
 

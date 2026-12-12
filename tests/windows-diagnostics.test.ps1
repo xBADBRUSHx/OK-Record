@@ -1,9 +1,11 @@
 ﻿$ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot '..\tools\windows-diagnostics\Diagnostics.psm1') -Force -DisableNameChecking
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$testRoot = Join-Path $PSScriptRoot ('..\dist\diagnostics-tests\' + [Guid]::NewGuid().ToString('N'))
+$base = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/')
+$testRoot = Join-Path $base ('okr-diag-' + [Guid]::NewGuid().ToString('N').Substring(0,12))
 [void](New-Item -ItemType Directory -Path $testRoot -Force)
 $testRoot = (Resolve-Path -LiteralPath $testRoot).Path
+Write-Host "Temporary diagnostic fixtures: $testRoot"
 $script:checks = 0
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }; $script:checks++
@@ -126,4 +128,18 @@ Assert-Throws { Write-DiagnosticArchive $zipPath ([ordered]@{'report.txt'='overw
 Assert-Throws { Write-DiagnosticArchive (Join-Path $testRoot 'bad.zip') ([ordered]@{'art.psd'='bad'}) } 'Archive must reject artwork entry.'
 
 Write-Host "PASS: $script:checks diagnostic checks ($($PSVersionTable.PSVersion))"
-Write-Host "Fixtures: $testRoot"
+# Only remove this run's fixtures after success. Unlink the two test junctions
+# without traversing them, including on Windows PowerShell 5.1.
+if ((Split-Path -Parent $testRoot) -ne $base -or
+    (Split-Path -Leaf $testRoot) -notmatch '^okr-diag-[0-9a-f]{12}$' -or
+    ((Get-Item -LiteralPath $testRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Unexpected diagnostic test directory'
+}
+foreach ($link in @($junction, $captureJunction)) {
+    if (!([IO.Path]::GetFullPath($link).StartsWith($testRoot + '\', [StringComparison]::OrdinalIgnoreCase)) -or
+        !((Get-Item -LiteralPath $link -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Unexpected diagnostic test junction'
+    }
+    [IO.Directory]::Delete($link)
+}
+Remove-Item -LiteralPath $testRoot -Recurse -Force

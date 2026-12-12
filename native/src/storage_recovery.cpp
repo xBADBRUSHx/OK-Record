@@ -1,5 +1,6 @@
 #include "storage_recovery.h"
 #include "export_cancel.h"
+#include "aspect_ratio.h"
 
 #include <algorithm>
 #include <cctype>
@@ -27,83 +28,6 @@ bool IsSupportedFrameExtension(const std::string& extension) {
         extension == kJpegFrameExtension ||
         extension == ".jpeg" ||
         extension == kPngFrameExtension;
-}
-
-uint32_t GreatestCommonDivisor(uint32_t lhs, uint32_t rhs) {
-    while (rhs != 0) {
-        const uint32_t next = lhs % rhs;
-        lhs = rhs;
-        rhs = next;
-    }
-    return lhs == 0 ? 1 : lhs;
-}
-
-std::string BuildAspectRatioKey(uint32_t width, uint32_t height) {
-    if (width == 0 || height == 0) {
-        return "0:0";
-    }
-    const uint32_t divisor = GreatestCommonDivisor(width, height);
-    return std::to_string(width / divisor) + ":" + std::to_string(height / divisor);
-}
-
-struct AspectRatioGroup {
-    std::string key;
-    uint32_t frameCount = 0;
-    uint32_t maxWidth = 0;
-    uint32_t maxHeight = 0;
-};
-
-struct AspectRatioSummary {
-    std::vector<AspectRatioGroup> groups;
-    std::string majorityKey;
-    uint32_t majorityFrameCount = 0;
-};
-
-AspectRatioSummary AnalyzeAspectRatios(const std::vector<CommittedFrameRecord>& frames) {
-    AspectRatioSummary summary;
-    for (const CommittedFrameRecord& frame : frames) {
-        const FrameMetadata metadata = ReadFrameMetadata(frame.metadataJson);
-        const std::string key = BuildAspectRatioKey(metadata.width, metadata.height);
-        auto group = std::find_if(summary.groups.begin(), summary.groups.end(), [&key](const AspectRatioGroup& candidate) {
-            return candidate.key == key;
-        });
-        if (group == summary.groups.end()) {
-            summary.groups.push_back({key, 0, 0, 0});
-            group = summary.groups.end() - 1;
-        }
-        group->frameCount += 1;
-        group->maxWidth = std::max(group->maxWidth, metadata.width);
-        group->maxHeight = std::max(group->maxHeight, metadata.height);
-    }
-
-    std::sort(summary.groups.begin(), summary.groups.end(), [](const AspectRatioGroup& lhs, const AspectRatioGroup& rhs) {
-        if (lhs.frameCount != rhs.frameCount) {
-            return lhs.frameCount > rhs.frameCount;
-        }
-        return lhs.key < rhs.key;
-    });
-    if (!summary.groups.empty()) {
-        summary.majorityKey = summary.groups.front().key;
-        summary.majorityFrameCount = summary.groups.front().frameCount;
-    }
-    return summary;
-}
-
-std::string BuildAspectRatioGroupsJson(const AspectRatioSummary& summary) {
-    std::ostringstream json;
-    json << "[";
-    for (size_t index = 0; index < summary.groups.size(); ++index) {
-        const AspectRatioGroup& group = summary.groups[index];
-        if (index > 0) {
-            json << ",";
-        }
-        json << "{\"ratio\":\"" << JsonEscape(group.key) << "\",";
-        json << "\"frameCount\":" << group.frameCount << ",";
-        json << "\"maxWidth\":" << group.maxWidth << ",";
-        json << "\"maxHeight\":" << group.maxHeight << "}";
-    }
-    json << "]";
-    return json.str();
 }
 
 std::string ReadTextFile(const fs::path& path) {
@@ -660,15 +584,29 @@ bool ParseFrameIndex(const fs::path& framePath, uint32_t& frameIndex) {
     return true;
 }
 
-uint32_t FindNextFrameIndex(const std::vector<CommittedFrameRecord>& frames) {
-    if (!frames.empty() && frames.front().frameIndex != 1) {
-        throw std::runtime_error("Recording timeline is missing committed frame 1");
-    }
-    uint32_t highestFrameIndex = 0;
-    for (const CommittedFrameRecord& frame : frames) {
-        highestFrameIndex = std::max(highestFrameIndex, frame.frameIndex);
+uint32_t FindFirstMissingCommittedFrameIndex(const std::vector<CommittedFrameRecord>& frames) {
+    if (frames.empty()) {
+        return 0;
     }
 
+    uint32_t expectedFrameIndex = 1;
+    for (const CommittedFrameRecord& frame : frames) {
+        if (frame.frameIndex != expectedFrameIndex) {
+            return expectedFrameIndex;
+        }
+        if (expectedFrameIndex != std::numeric_limits<uint32_t>::max()) {
+            ++expectedFrameIndex;
+        }
+    }
+    return 0;
+}
+
+uint32_t FindNextFrameIndex(const std::vector<CommittedFrameRecord>& frames) {
+    const uint32_t missingIndex = FindFirstMissingCommittedFrameIndex(frames);
+    if (missingIndex != 0) {
+        throw std::runtime_error("Recording timeline is missing committed frame " + std::to_string(missingIndex));
+    }
+    const uint32_t highestFrameIndex = frames.empty() ? 0 : frames.back().frameIndex;
     if (highestFrameIndex == std::numeric_limits<uint32_t>::max()) {
         throw std::runtime_error("Frame index overflow");
     }
@@ -854,7 +792,7 @@ std::vector<TailCandidate> CollectTailCandidates(
         const std::string metadataJson = ReadTextFile(metadataPath);
         TailCandidate candidate{{frameIndex, frameName, directoryEntry.path(), metadataPath, metadataJson}, ""};
         candidate.damageReason = ClassifyCommittedFrameDamage(candidate.frame);
-        candidates.push_back(candidate);
+        candidates.push_back(std::move(candidate));
     }
     std::sort(candidates.begin(), candidates.end(), [](const TailCandidate& lhs, const TailCandidate& rhs) {
         return lhs.frame.frameIndex < rhs.frame.frameIndex;
@@ -862,16 +800,16 @@ std::vector<TailCandidate> CollectTailCandidates(
     return candidates;
 }
 
-}  // namespace
-
-TailRecoveryResult RecoverDamagedCommittedTail(
+void InspectAndRecoverTail(
     const fs::path& framesDir,
-    const std::atomic_bool* cancelled) {
+    const std::atomic_bool* cancelled,
+    std::vector<CommittedFrameRecord>* healthyFrames,
+    TailRecoveryResult& result) {
     CheckExportCancelled(cancelled);
-    TailRecoveryResult result;
+    result = {};
     ThrowIfClearInProgress(framesDir.parent_path());
     if (!fs::exists(framesDir)) {
-        return result;
+        return;
     }
     if (!fs::is_directory(framesDir)) {
         throw std::runtime_error("Frame directory is not a directory: " + PathToUtf8(framesDir));
@@ -893,9 +831,9 @@ TailRecoveryResult RecoverDamagedCommittedTail(
     }
 
     CheckExportCancelled(cancelled);
-    const std::vector<TailCandidate> candidates = CollectTailCandidates(framesDir, cancelled);
+    std::vector<TailCandidate> candidates = CollectTailCandidates(framesDir, cancelled);
     if (candidates.empty()) {
-        return result;
+        return;
     }
     uint32_t expectedIndex = 1;
     bool damagedTail = false;
@@ -905,14 +843,14 @@ TailRecoveryResult RecoverDamagedCommittedTail(
             if (damagedTail) {
                 throw std::runtime_error("Damaged tail is not contiguous: " + PathToUtf8(candidate.frame.framePath));
             }
-            return result;
+            return;
         }
         if (candidate.damageReason.empty() && damagedTail) {
             throw std::runtime_error("Damaged frame is followed by a valid frame: " + PathToUtf8(candidate.frame.framePath));
         }
         if (!candidate.damageReason.empty()) {
             if (expectedIndex == 1) {
-                return result;
+                return;
             }
             damagedTail = true;
         }
@@ -922,7 +860,14 @@ TailRecoveryResult RecoverDamagedCommittedTail(
         ++expectedIndex;
     }
     if (!damagedTail) {
-        return result;
+        // Reuse the validated pairs only after checking the entire contiguous run.
+        if (healthyFrames) {
+            healthyFrames->reserve(candidates.size() + 1);
+            for (auto& candidate : candidates) {
+                healthyFrames->push_back(std::move(candidate.frame));
+            }
+        }
+        return;
     }
 
     // Once a quarantine plan starts, finish its resumable file transition.
@@ -962,7 +907,30 @@ TailRecoveryResult RecoverDamagedCommittedTail(
     const TailRecoveryResult recovered = FinishTailRecoveryPlan(framesDir, quarantineDir);
     result.quarantineDir = recovered.quarantineDir;
     result.frames.insert(result.frames.end(), recovered.frames.begin(), recovered.frames.end());
-    return result;
+}
+
+}  // namespace
+
+TailRecoveryResult RecoverDamagedCommittedTail(
+    const fs::path& framesDir,
+    const std::atomic_bool* cancelled) {
+    TailRecoveryResult recovery;
+    InspectAndRecoverTail(framesDir, cancelled, nullptr, recovery);
+    return recovery;
+}
+
+std::vector<CommittedFrameRecord> RecoverAndCollectCommittedFrames(
+    const fs::path& framesDir,
+    TailRecoveryResult& recovery,
+    const std::atomic_bool* cancelled) {
+    std::vector<CommittedFrameRecord> frames;
+    InspectAndRecoverTail(framesDir, cancelled, &frames, recovery);
+    CheckExportCancelled(cancelled);
+    // A gap, ambiguous first frame or recovery move needs the strict on-disk scan.
+    if (frames.empty()) {
+        return CollectCommittedFrames(framesDir, cancelled);
+    }
+    return frames;
 }
 
 namespace {
@@ -1370,23 +1338,6 @@ void RebuildManifestFromCommittedFrames(
     fs::rename(tempManifestPath, manifestPath);
 }
 
-uint32_t FindFirstMissingCommittedFrameIndex(const std::vector<CommittedFrameRecord>& frames) {
-    if (frames.empty()) {
-        return 0;
-    }
-
-    uint32_t expectedFrameIndex = 1;
-    for (const CommittedFrameRecord& frame : frames) {
-        if (frame.frameIndex != expectedFrameIndex) {
-            return expectedFrameIndex;
-        }
-        if (expectedFrameIndex != std::numeric_limits<uint32_t>::max()) {
-            ++expectedFrameIndex;
-        }
-    }
-    return 0;
-}
-
 RecordingSessionScanResult SummarizeRecordingSession(
     const fs::path& sessionRoot,
     const std::vector<CommittedFrameRecord>& frames,
@@ -1398,20 +1349,21 @@ RecordingSessionScanResult SummarizeRecordingSession(
     const CommittedFrameRecord& firstFrame = frames.front();
     const CommittedFrameRecord& lastFrame = frames.back();
     const FrameMetadata firstMetadata = ReadFrameMetadata(firstFrame.metadataJson);
+    AspectRatioSummary aspectRatioSummary;
     bool exportFrameMetadataConsistent = true;
     std::string inconsistentFrameName;
     fs::path inconsistentMetadataPath;
     for (const CommittedFrameRecord& frame : frames) {
         const FrameMetadata metadata = ReadFrameMetadata(frame.metadataJson);
-        if (!IsTimelineFrameFormatCompatible(firstMetadata, metadata) ||
-            NormalizeExtension(frame.framePath) != metadata.frameExtension) {
+        aspectRatioSummary.Add(metadata.width, metadata.height);
+        if (exportFrameMetadataConsistent && (!IsTimelineFrameFormatCompatible(firstMetadata, metadata) ||
+            NormalizeExtension(frame.framePath) != metadata.frameExtension)) {
             exportFrameMetadataConsistent = false;
             inconsistentFrameName = frame.frameName;
             inconsistentMetadataPath = frame.metadataPath;
-            break;
         }
     }
-    const AspectRatioSummary aspectRatioSummary = AnalyzeAspectRatios(frames);
+    aspectRatioSummary.Finish();
     const bool aspectRatioConsistent = aspectRatioSummary.groups.size() <= 1;
     const uint32_t firstMissingFrameIndex = FindFirstMissingCommittedFrameIndex(frames);
     const bool contiguousFrames = firstMissingFrameIndex == 0;
@@ -1468,14 +1420,15 @@ RecordingSessionScanSummary ScanRecordingSessions(const fs::path& recordingsRoot
     };
 
     try {
-        summary.tailRecovery = RecoverDamagedCommittedTail(framesDir);
-        const std::vector<CommittedFrameRecord> frames = CollectCommittedFrames(framesDir);
+        const auto frames = RecoverAndCollectCommittedFrames(framesDir, summary.tailRecovery);
         const std::vector<fs::path> orphanFramePaths = CollectOrphanFramePaths(framesDir);
         if (frames.empty()) {
             return summary;
         }
         RecordingSessionScanResult session = SummarizeRecordingSession(sessionRoot, frames, orphanFramePaths);
-        RebuildManifestFromCommittedFrames(sessionRoot, frames);
+        if (session.contiguousFrames) {
+            RebuildManifestFromCommittedFrames(sessionRoot, frames);
+        }
         summary.sessions.push_back(std::move(session));
     } catch (const std::exception& exception) {
         recordInvalidSession(exception.what());

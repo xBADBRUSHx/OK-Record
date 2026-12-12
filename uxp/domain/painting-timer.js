@@ -88,6 +88,10 @@ function startPaintingTimerState(state, startedAtMs) {
 
 function recordPaintingActivityState(state, activityAtMs, eventName = "") {
   const nowMs = Number(activityAtMs);
+  // Photoshop may deliver a stroke before a delayed idle callback can run.
+  if (state.active && state.idleDeadlineAtMs && nowMs > state.idleDeadlineAtMs) {
+    state = finishActiveSegment(state, state.idleDeadlineAtMs, IDLE_STOP_REASON);
+  }
   const activeStartedAtMs = state.active && state.activeStartedAtMs ? state.activeStartedAtMs : nowMs;
   const idleDeadlineAtMs = nowMs + (state.idleTimeoutSeconds * 1000);
   return {

@@ -13,13 +13,6 @@ function clampNumber(value, fallbackValue, minValue, maxValue) {
   return Math.max(minValue, Math.min(maxValue, number));
 }
 
-function roundMilliseconds(value) {
-  if (!Number.isFinite(value)) {
-    return 0;
-  }
-  return Math.max(0, Math.round(value * 100) / 100);
-}
-
 function formatNumberValue(value, precision = 3) {
   const scale = 10 ** precision;
   const rounded = Math.round(Number(value) * scale) / scale;
@@ -45,10 +38,6 @@ function formatIntervalSeconds(totalSeconds) {
     parts.push(`${formatNumberValue(seconds)} 秒`);
   }
   return parts.join(" ");
-}
-
-function formatMillisecondsValue(milliseconds) {
-  return `${formatNumberValue(roundMilliseconds(milliseconds))} ms`;
 }
 
 function formatPercentValue(value) {
@@ -121,42 +110,8 @@ function formatExportProgressStatus(status) {
   return status || "未知";
 }
 
-function formatCaptureDiagnostics(diagnostics) {
-  if (!diagnostics) {
-    return "";
-  }
-
-  return [
-    `modal ${formatMillisecondsValue(diagnostics.modalMs)}`,
-    `getPixels ${formatMillisecondsValue(diagnostics.getPixelsMs)}`,
-    `getData ${formatMillisecondsValue(diagnostics.getDataMs)}`,
-    `复制 ${formatMillisecondsValue(diagnostics.copyMs)}`,
-    `native ${formatMillisecondsValue(diagnostics.nativeWriteMs)}`,
-  ].join("，");
-}
-
-function shouldShowCaptureDiagnostics() {
-  return CAPTURE_DIAGNOSTICS_DEBUG === true;
-}
-
-function createCaptureDiagnosticsLines(diagnostics, options = {}) {
-  if (!shouldShowCaptureDiagnostics() || !diagnostics) {
-    return [];
-  }
-
-  const targetWidthLabel = options.targetWidthLabel || "原始尺寸";
-  return [
-    `采样上限：${targetWidthLabel}`,
-    `采样耗时：${formatCaptureDiagnostics(diagnostics)}`,
-  ];
-}
-
-function appendCaptureDiagnosticsLines(lines, diagnostics, options = {}) {
-  lines.push(...createCaptureDiagnosticsLines(diagnostics, options));
-}
-
 function logCaptureDiagnostics(scope, diagnostics) {
-  if (!shouldShowCaptureDiagnostics()) {
+  if (!CAPTURE_DIAGNOSTICS_DEBUG) {
     return;
   }
 
@@ -193,48 +148,38 @@ function buildExportSuccessMessages(options) {
   const exportProfile = options.exportProfile || {};
   const sourceFrameCount = Math.max(0, Math.floor(toFiniteNumber(result.sourceFrameCount, result.frameCount || 0)));
   const exportedFrameCount = Math.max(0, Math.floor(toFiniteNumber(result.exportedFrameCount, sourceFrameCount)));
-  const skippedFrameCount = Math.max(0, Math.floor(toFiniteNumber(result.skippedFrameCount, sourceFrameCount - exportedFrameCount)));
+  const excluded = Math.max(0, Math.floor(Number(result.aspectExcludedFrameCount) || 0));
+  const included = sourceFrameCount - excluded;
+  const skippedFrameCount = Math.max(0, Math.floor(toFiniteNumber(result.skippedFrameCount, included - exportedFrameCount)));
   const samplingApplied = Boolean(result.samplingApplied) && exportedFrameCount > 0 && skippedFrameCount > 0;
   const targetDurationSeconds = toFiniteNumber(result.targetDurationSeconds, exportProfile.durationSeconds || 0);
-  const exportedFramesPerSecond = exportedFrameCount > 0 && targetDurationSeconds > 0 ?
-    exportedFrameCount / targetDurationSeconds :
+  const duration = toFiniteNumber(result.actualDurationSeconds, targetDurationSeconds);
+  const exportedFramesPerSecond = exportedFrameCount > 0 && duration > 0 ?
+    exportedFrameCount / duration :
     0;
   const progressText = formatExportProgress(result);
   const frameStorageLine = result.inputFrameStorageFormat ?
     `序列格式：${formatFrameStorageFormat(result.inputFrameStorageFormat, result.inputFrameExtension)}` :
     "";
   const samplingLine = samplingApplied ?
-    `均匀抽帧：${sourceFrameCount} -> ${exportedFrameCount}，跳过 ${skippedFrameCount} 帧` :
+    `均匀抽帧：${included} -> ${exportedFrameCount}，跳过 ${skippedFrameCount} 帧` :
     "";
-
-  const statusMessage = [
-    "导出视频：成功",
-    result.sourceType === "directory" ? `导出源：${result.sourcePath}` : `导出源：录制时间线`,
-    `源帧数：${sourceFrameCount}`,
-    samplingLine,
-    `目标时长：${formatIntervalSeconds(exportProfile.durationSeconds)}`,
-    `代表帧停留：${formatSecondsValue(result.holdSeconds)} 秒`,
-    `输出帧率：${result.outputFps}`,
-    frameStorageLine,
-    `尺寸：${result.outputWidth} x ${result.outputHeight}`,
-    progressText,
-    `输出：${result.outputPath}`,
-    `日志：${result.logPath}`,
-    result.progressPath ? `进度日志：${result.progressPath}` : "",
-  ].filter(Boolean).join("\n");
 
   const noticeLines = [
     result.sourceType === "directory" ? "导出源：序列帧目录" : "导出源：录制时间线",
-    result.sourceType === "directory" ? `源路径：${result.sourcePath}` : `源路径：${result.sourcePath}`,
+    `源路径：${result.sourcePath}`,
     `源帧数：${sourceFrameCount}`,
+    excluded ? `按画幅排除：${excluded} 帧，保留 ${included} 帧` : "",
     samplingLine,
     `实际导出帧：${exportedFrameCount}`,
-    `视频时长：${formatIntervalSeconds(targetDurationSeconds || exportProfile.durationSeconds)}`,
+    result.encodedFrameCount ? `成片帧数：${result.encodedFrameCount}` : "",
+    `目标时长：${formatIntervalSeconds(targetDurationSeconds)}`,
+    `视频时长：${formatIntervalSeconds(duration)}`,
     `代表帧停留：${formatSecondsValue(result.holdSeconds)} 秒`,
     exportedFramesPerSecond > 0 ? `代表帧密度：${formatNumberValue(exportedFramesPerSecond)} 张/秒` : "",
     `输出帧率：${result.outputFps || exportProfile.outputFps} fps`,
-    `质量：${options.frameQualityLabel}`,
-    `分辨率：${options.captureResolutionLabel}`,
+    options.frameQualityLabel ? `录制帧质量：${options.frameQualityLabel}` : "",
+    options.captureResolutionLabel ? `分辨率：${options.captureResolutionLabel}` : "",
     frameStorageLine,
     `输出尺寸：${result.outputWidth} x ${result.outputHeight}`,
     `输出文件：${options.outputFileName}`,
@@ -245,7 +190,6 @@ function buildExportSuccessMessages(options) {
   ].filter(Boolean);
 
   return {
-    statusMessage,
     noticeTitle: "导出完成",
     noticeLines,
     noticeTone: "success",
@@ -254,55 +198,15 @@ function buildExportSuccessMessages(options) {
 
 function buildExportFailureMessages(errorText) {
   return {
-    statusMessage: `导出视频失败：${errorText}`,
     noticeTitle: "导出失败",
     noticeLines: [errorText],
     noticeTone: "error",
   };
 }
 
-function buildStepCaptureSuccessStatus(options) {
-  const result = options.result || {};
-  return [
-    `${options.label}：成功`,
-    "输出：原图尺寸 PNG 无损步骤图",
-    `步骤图：${result.frameName}`,
-    `张数：${result.frameCount}`,
-    `尺寸：${result.width} x ${result.height}`,
-    result.encodedByteLength ? `文件大小：${result.encodedByteLength} 字节` : "",
-    `源缓冲区：${result.sourceByteLength || result.byteLength} 字节`,
-    `文件：${result.framePath}`,
-    ...(options.diagnosticsLines || []),
-  ].filter(Boolean).join("\n");
-}
-
-function buildFrameCaptureSuccessStatus(options) {
-  const result = options.result || {};
-  return [
-    `${options.label}：成功`,
-    `尺寸：${result.width} x ${result.height}`,
-    `录制：时间线`,
-    `帧：${options.frameIndexText} (${result.frameName})`,
-    `帧数：${result.frameCount}`,
-    `上次采样：${result.lastCaptureAt}`,
-    result.frameStorageFormat ? `帧格式：${options.frameStorageFormatLabel}` : "",
-    result.frameQualityPreset ? `压缩质量：${options.frameQualityLabel}` : "",
-    result.encodedByteLength ? `文件大小：${result.encodedByteLength} 字节` : "",
-    result.sourceByteLength ? `源缓冲区：${result.sourceByteLength} 字节` : `源缓冲区：${result.byteLength} 字节`,
-    `帧文件：${result.framePath}`,
-    `元数据：${result.metadataPath}`,
-    `Manifest: ${result.manifestPath}`,
-    ...(options.diagnosticsLines || []),
-  ].filter(Boolean).join("\n");
-}
-
 module.exports = {
-  appendCaptureDiagnosticsLines,
   buildExportFailureMessages,
   buildExportSuccessMessages,
-  buildFrameCaptureSuccessStatus,
-  buildStepCaptureSuccessStatus,
-  createCaptureDiagnosticsLines,
   createExportProgressSnapshot,
   formatError,
   formatExportProgress,

@@ -81,8 +81,6 @@ fi
 OUTPUT_ROOT="$(resolve_path "$OUTPUT_ROOT")"
 RELEASE_ROOT="$OUTPUT_ROOT/release"
 PACKAGE_DIR="$RELEASE_ROOT/$RELEASE_PACKAGE_NAME"
-ZIP_PATH="$OUTPUT_ROOT/$RELEASE_PACKAGE_NAME.zip"
-CCX_PATH="$OUTPUT_ROOT/$RELEASE_PACKAGE_NAME.ccx"
 node "$SCRIPT_DIR/release-package.js" validate-target "$OUTPUT_ROOT" "$PACKAGE_DIR" "$RELEASE_PACKAGE_NAME"
 
 if [[ "$SKIP_VERIFY" -eq 1 ]]; then
@@ -121,6 +119,7 @@ PAYLOAD=(
   "domain/recording-context.js"
   "domain/recorder-state.js"
   "domain/settings-model.js"
+  "services/canvas-capture.js"
   "services/native-bridge.js"
   "services/capture-failure-log.js"
   "icons/plugin@1x.png"
@@ -161,8 +160,12 @@ for RELATIVE_PATH in "${DOCUMENTATION_PAYLOAD[@]}"; do
 done
 ALL_PAYLOAD=("${PAYLOAD[@]}" "${DOCUMENTATION_PAYLOAD[@]}")
 
-node "$SCRIPT_DIR/release-package.js" validate-target "$OUTPUT_ROOT" "$PACKAGE_DIR" "$RELEASE_PACKAGE_NAME"
-rm -rf "$PACKAGE_DIR" "$ZIP_PATH" "$ZIP_PATH.sha256" "$CCX_PATH" "$CCX_PATH.sha256"
+mkdir -p "$OUTPUT_ROOT"
+STAGE="$(mktemp -d "$OUTPUT_ROOT/.ok-record-build-XXXXXXXX")"
+trap 'rm -rf -- "$STAGE"' EXIT
+PACKAGE_DIR="$STAGE/release/$RELEASE_PACKAGE_NAME"
+ZIP_PATH="$STAGE/$RELEASE_PACKAGE_NAME.zip"
+CCX_PATH="$STAGE/$RELEASE_PACKAGE_NAME.ccx"
 mkdir -p "$PACKAGE_DIR"
 
 for RELATIVE_PATH in "${PAYLOAD[@]}"; do
@@ -239,12 +242,15 @@ fs.writeFileSync(path.join(packageDir, "release-manifest.json"), `${JSON.stringi
 NODE
 
 (cd "$PACKAGE_DIR" && zip -qr "$CCX_PATH" .)
-(cd "$RELEASE_ROOT" && zip -qr "$ZIP_PATH" "$RELEASE_PACKAGE_NAME")
+(cd "$STAGE/release" && zip -qr "$ZIP_PATH" "$RELEASE_PACKAGE_NAME")
+unzip -tq "$CCX_PATH"
+unzip -tq "$ZIP_PATH"
 shasum -a 256 "$CCX_PATH" | sed "s#  .*/#  #" > "$CCX_PATH.sha256"
 shasum -a 256 "$ZIP_PATH" | sed "s#  .*/#  #" > "$ZIP_PATH.sha256"
 
-echo "Release directory: $PACKAGE_DIR"
-echo "Release zip: $ZIP_PATH"
-echo "Release ccx: $CCX_PATH"
+node "$SCRIPT_DIR/release-package.js" publish "$STAGE" "$RELEASE_PACKAGE_NAME" release
+echo "Release directory: $RELEASE_ROOT/$RELEASE_PACKAGE_NAME"
+echo "Release zip: $OUTPUT_ROOT/$RELEASE_PACKAGE_NAME.zip"
+echo "Release ccx: $OUTPUT_ROOT/$RELEASE_PACKAGE_NAME.ccx"
 echo "Verification mode: $VERIFICATION_MODE"
 echo "Archive structure: OK"

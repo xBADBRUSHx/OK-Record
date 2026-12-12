@@ -1,5 +1,5 @@
 #include "export_color_frames.h"
-#include "rec709_transfer.h"
+#include "srgb_transfer.h"
 #include "rgb_icc_profile.h"
 #include "frame_encoding.h"
 
@@ -117,6 +117,15 @@ ImageColor ReadImageColor(IWICImagingFactory* factory, IWICBitmapFrameDecode* fr
     return info;
 }
 
+bool HasStandardSrgbColorimetry(const std::vector<uint8_t>& profile, const std::vector<uint8_t>& standard) {
+    // Photoshop's stock sRGB uses the same ICC colorants and curves as Windows,
+    // with a different default rendering intent in the four-byte header field.
+    return profile.size() == standard.size() && profile.size() >= 128 &&
+        profile[64] == 0 && profile[65] == 0 && profile[66] == 0 && profile[67] <= 3 &&
+        std::equal(profile.begin(), profile.begin() + 64, standard.begin()) &&
+        std::equal(profile.begin() + 68, profile.end(), standard.begin() + 68);
+}
+
 ComPtr<IWICColorContext> MakeContext(IWICImagingFactory* factory, const std::vector<uint8_t>& bytes) {
     ComPtr<IWICColorContext> context;
     CheckWicResult(factory->CreateColorContext(&context), "Unable to create ICC context");
@@ -125,9 +134,7 @@ ComPtr<IWICColorContext> MakeContext(IWICImagingFactory* factory, const std::vec
     return context;
 }
 
-
-
-void EncodeRec709Png(IWICImagingFactory* factory, IWICBitmapSource* srgb, const fs::path& output,
+void EncodeSrgbPng(IWICImagingFactory* factory, IWICBitmapSource* srgb, const fs::path& output,
     const std::vector<uint8_t>& transfer, const std::atomic_bool* cancelled) {
     UINT width = 0, height = 0;
     CheckWicResult(srgb->GetSize(&width, &height), "Unable to read frame dimensions");
@@ -148,17 +155,6 @@ void EncodeRec709Png(IWICImagingFactory* factory, IWICBitmapSource* srgb, const 
     WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
     CheckWicResult(frame->SetPixelFormat(&format), "Unable to set video input format");
     if (format != GUID_WICPixelFormat24bppBGR) throw std::runtime_error("Video input encoder requires BGR pixels");
-    // Supplying the actual primaries prevents WIC adding a default sRGB transfer.
-    // The private image2 input declares the exact Rec.709 transfer to FFmpeg.
-    ComPtr<IWICMetadataQueryWriter> metadata;
-    CheckWicResult(frame->GetMetadataQueryWriter(&metadata), "Unable to set video input color metadata");
-    for (const auto& [key, coordinate] : kRec709Primaries) {
-        PROPVARIANT value{};
-        value.vt = VT_UI4;
-        value.ulVal = coordinate;
-        CheckWicResult(metadata->SetMetadataByName(key, &value), "Unable to write Rec.709 primaries");
-    }
-
     const UINT rowsPerBand = std::clamp(1024u * 1024u / (width * 6), 1u, std::min(height, 64u));
     std::vector<uint16_t> rgb(static_cast<size_t>(width) * rowsPerBand * 3);
     std::vector<uint8_t> bgr(rgb.size());
@@ -170,7 +166,7 @@ void EncodeRec709Png(IWICImagingFactory* factory, IWICBitmapSource* srgb, const 
             "Unable to convert image pixels to sRGB");
         const size_t values = static_cast<size_t>(rows) * width * 3;
         for (size_t i = 0; i < values; ++i) bgr[i] = transfer[rgb[i]];
-        CheckWicResult(frame->WritePixels(rows, width * 3, rows * width * 3, bgr.data()), "Unable to write Rec.709 pixels");
+        CheckWicResult(frame->WritePixels(rows, width * 3, rows * width * 3, bgr.data()), "Unable to write sRGB pixels");
         y += rows;
     }
     CheckExportCancelled(cancelled);
@@ -328,15 +324,10 @@ bool ExportColorFrames::CanReadSrgbJpegDirectly(const ExportFrame& record) {
         ReadJpegOrientation(image.frame.Get()) != WICBitmapTransformRotate0) return false;
     const auto color = ReadImageColor(factory_.Get(), image.frame.Get(), false);
     if (color.icc.empty()) return color.exif <= 1;
-    // Photoshop's stock sRGB uses the same ICC colorants and curves as Windows,
-    // with a different default rendering intent in the four-byte header field.
-    return color.icc.size() == srgb_.size() && color.icc.size() >= 128 &&
-        color.icc[64] == 0 && color.icc[65] == 0 && color.icc[66] == 0 && color.icc[67] <= 3 &&
-        std::equal(color.icc.begin(), color.icc.begin() + 64, srgb_.begin()) &&
-        std::equal(color.icc.begin() + 68, color.icc.end(), srgb_.begin() + 68);
+    return HasStandardSrgbColorimetry(color.icc, srgb_);
 }
 
-bool ExportColorFrames::WriteRec709Png(const ExportFrame& record, bool raw, const fs::path& output,
+bool ExportColorFrames::WriteSrgbPng(const ExportFrame& record, bool raw, const fs::path& output,
     uint32_t outputWidth, uint32_t outputHeight, bool pad, const std::atomic_bool* cancelled) {
     CheckExportCancelled(cancelled);
     const auto& metadata = record.metadata;
@@ -385,7 +376,7 @@ bool ExportColorFrames::WriteRec709Png(const ExportFrame& record, bool raw, cons
     }
 
     bool usedSrgbDefault = false;
-    BYTE sourceTransfer = 0;
+    BYTE sourceTransfer = 13;
     const std::vector<uint8_t>* profile = &color.icc;
     if (color.cicpTransfer) {
         // PNG gives a recognized cICP declaration precedence over iCCP and other color chunks.
@@ -394,9 +385,7 @@ bool ExportColorFrames::WriteRec709Png(const ExportFrame& record, bool raw, cons
     } else if (!metadata.colorProfile.empty()) {
         // Old WIC PNGs carry an sRGB marker even for Adobe RGB document pixels.
         if (!color.embedded) profile = &NamedProfile(metadata.colorProfile);
-        else if (!RgbIccProfileMatches(color.icc, metadata.colorProfile))
-            throw std::runtime_error(u8"图片的颜色配置与录制记录不符。请从同一份备份恢复这张图片和配套 JSON。\n"
-                "The embedded ICC profile conflicts with its recording sidecar");
+        else RequireRecordedProfile(color.icc, metadata.colorProfile);
     } else if (color.icc.empty()) {
         if (color.exif == 2) {
             profile = &NamedProfile("Adobe RGB (1998)");
@@ -425,7 +414,7 @@ bool ExportColorFrames::WriteRec709Png(const ExportFrame& record, bool raw, cons
     } else {
         throw std::runtime_error("Embedded ICC profile is incompatible with the image pixel format");
     }
-    if (*profile != srgb_) {
+    if (!HasStandardSrgbColorimetry(*profile, srgb_)) {
         auto from = MakeContext(factory_.Get(), *profile);
         auto to = MakeContext(factory_.Get(), srgb_);
         ComPtr<IWICColorTransform> transform;
@@ -453,10 +442,10 @@ bool ExportColorFrames::WriteRec709Png(const ExportFrame& record, bool raw, cons
             "Unable to read resized RGB pixels");
     }
     if (transfer_.empty() || transferKind_ != sourceTransfer) {
-        transfer_ = MakeRec709Transfer(sourceTransfer);
+        transfer_ = MakeSrgbTransfer(sourceTransfer);
         transferKind_ = sourceTransfer;
     }
-    EncodeRec709Png(factory_.Get(), working.Get(), output, transfer_, cancelled);
+    EncodeSrgbPng(factory_.Get(), working.Get(), output, transfer_, cancelled);
     return usedSrgbDefault;
 }
 

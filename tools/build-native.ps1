@@ -9,29 +9,7 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $projectPath = Join-Path $repoRoot "native\win\OK-Record-Addon.vcxproj"
 
-function Resolve-HybridSdkPath {
-    param([string]$RequestedPath)
-
-    $candidates = @(
-        $RequestedPath,
-        "C:\SoftwareTools\Adobe\uxp-hybrid-plugin-sdk-main",
-        "C:\SoftwareTools\Adobe\uxp-hybrid-plugin-sdk",
-        "C:\SoftwareTools\Adobe\UXP Hybrid Plugin SDK"
-    )
-
-    foreach ($candidate in $candidates) {
-        if (-not $candidate) {
-            continue
-        }
-
-        $sharedHeader = Join-Path $candidate "src\api\UxpAddonShared.h"
-        if (Test-Path -LiteralPath $sharedHeader) {
-            return (Resolve-Path -LiteralPath $candidate).Path
-        }
-    }
-
-    throw "UXP Hybrid SDK not found. Pass -HybridSdkPath or set UXP_HYBRID_SDK."
-}
+. (Join-Path $PSScriptRoot "windows-native-env.ps1")
 
 function Resolve-MSBuild {
     $command = Get-Command msbuild.exe -ErrorAction SilentlyContinue

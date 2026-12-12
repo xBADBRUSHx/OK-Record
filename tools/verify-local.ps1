@@ -41,6 +41,10 @@ try {
         node --check "uxp\status-messages.js"
     }
 
+    Invoke-Step "JS syntax: canvas capture" {
+        node --check "uxp\services\canvas-capture.js"
+    }
+
     Invoke-Step "JS syntax: native bridge" {
         node --check "uxp\services\native-bridge.js"
     }
@@ -83,6 +87,10 @@ try {
 
     Invoke-Step "Release package boundary" {
         node "tests\release-package.test.js"
+    }
+
+    Invoke-Step "macOS diagnostics privacy" {
+        node "tests\mac-diagnostics.test.js"
     }
 
     Invoke-Step "Windows user package" {
@@ -147,6 +155,10 @@ try {
         } else {
             & ".\tools\build-native.ps1"
         }
+    }
+
+    Invoke-Step "Public source path coverage" {
+        & ".\tests\public-source-audit.test.ps1"
     }
 
     Invoke-Step "Open-source audit" {

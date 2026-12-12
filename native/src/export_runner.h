@@ -37,6 +37,7 @@ struct ExportFrameSet {
     std::string sourceType = "timeline";
     fs::path sourcePath;
     TailRecoveryResult tailRecovery;
+    uint32_t aspectExcludedFrameCount = 0;
 };
 
 struct NativeFfmpegExportRequest {
@@ -54,7 +55,9 @@ struct NativeFfmpegExportResult {
     std::string filter;
     double holdSeconds = 0.0;
     double targetDurationSeconds = 0.0;
+    double actualDurationSeconds = 0.0;
     uint32_t sourceFrameCount = 0;
+    uint32_t aspectExcludedFrameCount = 0;
     uint32_t exportedFrameCount = 0;
     uint32_t skippedFrameCount = 0;
     bool samplingApplied = false;

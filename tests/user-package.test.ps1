@@ -6,7 +6,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $builder = Join-Path $repoRoot "packaging\build-user-package.ps1"
 $releaseBuilder = Join-Path $repoRoot "packaging\build-release.ps1"
 $temporaryBase = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd("\", "/")
-$testRoot = Join-Path $temporaryBase ("ok-record-user-package-test-" + [Guid]::NewGuid().ToString("N"))
+$testRoot = Join-Path $temporaryBase ("okr-pkg-" + [Guid]::NewGuid().ToString("N").Substring(0, 12))
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 
 function Add-TestZipEntry {
@@ -28,7 +28,10 @@ function New-TestCcx {
         [string]$PluginId = "com.badbrush.okrecord",
         [string]$ReleaseVersion = "",
         [bool]$IncludeRuntime = $true,
-        [bool]$IncludeLicense = $true
+        [bool]$IncludeLicense = $true,
+        [string]$Addon = 'fixture addon',
+        [switch]$WindowsSeparators,
+        [switch]$Tamper
     )
 
     if (-not $ReleaseVersion) { $ReleaseVersion = $Version }
@@ -49,16 +52,33 @@ function New-TestCcx {
             runtimePath = if ($Bundled) { "vendor/ffmpeg/win/x64/ffmpeg.exe" } else { "" }
         }
     }
+    $entries = [ordered]@{
+        'manifest.json' = ($manifest | ConvertTo-Json -Depth 5)
+        'main.js' = '// test script'
+        'docs/index.html' = '<img src="images/ccx.png">'
+        'docs/images/ccx.png' = 'image from the installer'
+    }
+    if ($Addon) { $entries['win/x64/ok-record-addon.uxpaddon'] = $Addon }
+    if ($Bundled -and $IncludeRuntime) { $entries['vendor/ffmpeg/win/x64/ffmpeg.exe'] = 'fixture executable' }
+    if ($Bundled -and $IncludeLicense) { $entries['vendor/ffmpeg/licenses/LICENSE.txt'] = 'fixture license' }
+
+    $releaseManifest.pluginPayload = @()
+    $releaseManifest.bundledFfmpeg.files = @()
     $archive = [System.IO.Compression.ZipFile]::Open($Path, [System.IO.Compression.ZipArchiveMode]::Create)
+    $sha = [Security.Cryptography.SHA256]::Create()
     try {
-        Add-TestZipEntry $archive "manifest.json" ($manifest | ConvertTo-Json -Depth 5)
+        foreach ($name in $entries.Keys) {
+            $bytes = [Text.Encoding]::UTF8.GetBytes($entries[$name])
+            $file = @{ path = $name; sha256 = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','') }
+            if ($name.StartsWith('vendor/')) { $releaseManifest.bundledFfmpeg.files += $file }
+            else { $releaseManifest.pluginPayload += $file }
+            if ($name.EndsWith('ffmpeg.exe')) { $releaseManifest.bundledFfmpeg.sha256 = $file.sha256 }
+            $archiveName = if ($WindowsSeparators) { $name.Replace('/','\') } else { $name }
+            if ($name -eq 'main.js' -and $Tamper) { Add-TestZipEntry $archive $name 'different bytes' }
+            else { Add-TestZipEntry $archive $archiveName $entries[$name] }
+        }
         Add-TestZipEntry $archive "release-manifest.json" ($releaseManifest | ConvertTo-Json -Depth 5)
-        if ($Bundled -and $IncludeRuntime) {
-            Add-TestZipEntry $archive "vendor/ffmpeg/win/x64/ffmpeg.exe" "fixture executable"
-        }
-        if ($Bundled -and $IncludeLicense) {
-            Add-TestZipEntry $archive "vendor/ffmpeg/licenses/LICENSE.txt" "fixture license"
-        }
+        $sha.Dispose()
     } finally {
         $archive.Dispose()
     }
@@ -80,7 +100,7 @@ function Assert-Rejected {
 try {
     $lite = Join-Path $testRoot "lite.ccx"
     $bundled = Join-Path $testRoot "bundled.ccx"
-    New-TestCcx -Path $lite -Version "9.8.7" -Bundled $false
+    New-TestCcx -Path $lite -Version "9.8.7" -Bundled $false -WindowsSeparators
     New-TestCcx -Path $bundled -Version "9.8.7" -Bundled $true
     $validOutput = Join-Path $testRoot "valid"
     & $builder -LiteInstallerPath $lite -BundledInstallerPath $bundled -OutputRoot $validOutput | Out-Null
@@ -100,9 +120,29 @@ try {
                 throw "User package must contain exactly one $name."
             }
         }
-    } finally {
-        $archive.Dispose()
-    }
+        foreach ($expect in @{
+            'OK-Record-User-Guide.html' = '<img src="docs/images/ccx.png">'
+            'ccx.png' = 'image from the installer'
+            'README.txt' = 'OK-Record '
+        }.GetEnumerator()) {
+            $entry = $archive.Entries | Where-Object { $_.Name -ceq $expect.Key }
+            $reader = [IO.StreamReader]::new($entry.Open())
+            try { if (!$reader.ReadToEnd().StartsWith($expect.Value)) { throw "Wrong ZIP content for $($expect.Key)" } }
+            finally { $reader.Dispose() }
+        }
+    } finally { $archive.Dispose() }
+
+    $mixed = Join-Path $testRoot 'mixed.ccx'
+    New-TestCcx -Path $mixed -Version '9.8.7' -Bundled $true -Addon 'different build'
+    Assert-Rejected { & $builder -LiteInstallerPath $lite -BundledInstallerPath $mixed -OutputRoot $validOutput } 'shared content differs'
+    $tampered = Join-Path $testRoot 'invalid.ccx'
+    New-TestCcx -Path $tampered -Version '9.8.7' -Bundled $true -Tamper
+    Assert-Rejected { & $builder -LiteInstallerPath $lite -BundledInstallerPath $tampered -OutputRoot $validOutput } 'payload does not match'
+    $incomplete = Join-Path $testRoot 'missing.ccx'
+    New-TestCcx -Path $incomplete -Version '9.8.7' -Bundled $false -Addon ''
+    Assert-Rejected { & $builder -LiteInstallerPath $incomplete -BundledInstallerPath $bundled -OutputRoot $validOutput } 'Missing required CCX file'
+    if ((Get-FileHash -LiteralPath $userZip).Hash -ne $checksum) { throw 'A failed attempt changed the earlier package' }
+    if (Get-ChildItem -LiteralPath $validOutput -Filter '.ok-record-*' -Force) { throw 'Staging directory left behind' }
 
     $wrongVersion = Join-Path $testRoot "wrong-version.ccx"
     New-TestCcx -Path $wrongVersion -Version "9.8.8" -Bundled $true
@@ -131,7 +171,7 @@ try {
 } finally {
     $resolved = [System.IO.Path]::GetFullPath($testRoot)
     if ($resolved.StartsWith($temporaryBase + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase) -and
-        (Split-Path -Leaf $resolved).StartsWith("ok-record-user-package-test-")) {
+        (Split-Path -Leaf $resolved).StartsWith("okr-pkg-")) {
         Remove-Item -LiteralPath $resolved -Recurse -Force
     }
 }

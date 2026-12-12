@@ -19,6 +19,7 @@ uxp/mac/**/*.uxpaddon
 *.zip
 *.ccx.sha256
 *.zip.sha256
+ok-record-mac-diagnostics-*.tar.gz
 
 # Local captures and exports
 recordings/

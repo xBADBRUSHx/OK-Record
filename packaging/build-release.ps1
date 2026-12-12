@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'staging.ps1')
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -160,6 +161,7 @@ function Copy-BundledFfmpeg {
     }
 
     $versionLines = @(& $sourceItem.FullName -version 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw "Bundled FFmpeg failed its version check." }
     $versionLine = if ($versionLines.Count -gt 0) { [string]$versionLines[0] } else { "FFmpeg version unavailable" }
     $configurationLine = ($versionLines | Where-Object { $_ -like "configuration:*" } | Select-Object -First 1)
     $sourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $sourceItem.FullName).Hash.ToLowerInvariant()
@@ -339,12 +341,6 @@ if ($packageName -eq "OK-Record" -and $BundledFfmpegPath) {
 }
 $releaseRoot = Join-Path $OutputRoot "release"
 $packageDir = Join-Path $releaseRoot $packageName
-$zipPath = Join-Path $OutputRoot "$packageName.zip"
-$zipShaPath = "$zipPath.sha256"
-$ccxPath = Join-Path $OutputRoot "$packageName.ccx"
-$ccxShaPath = "$ccxPath.sha256"
-$ccxTempPath = "$ccxPath.zip"
-
 Invoke-CheckedStep "Release package target" {
     node (Join-Path $PSScriptRoot "release-package.js") validate-target $OutputRoot $packageDir $packageName
 }
@@ -383,6 +379,7 @@ $pluginPayload = @(
     "domain\recording-context.js",
     "domain\recorder-state.js",
     "domain\settings-model.js",
+    "services\canvas-capture.js",
     "services\native-bridge.js",
     "services\capture-failure-log.js",
     "icons\plugin@1x.png",
@@ -418,142 +415,138 @@ foreach ($relativePath in $documentationPayload) {
 $releasePayload = @($pluginPayload) + @($documentationPayload)
 $releaseGuideHtmlRelativePath = "OK-Record-User-Guide.html"
 
-Invoke-CheckedStep "Release package target before cleanup" {
-    node (Join-Path $PSScriptRoot "release-package.js") validate-target $OutputRoot $packageDir $packageName
-}
+$stage = New-PackageStage $OutputRoot
+$finalDir = $packageDir
+try {
+    $packageDir = Join-Path $stage "release\$packageName"
+    $zipPath = Join-Path $stage "$packageName.zip"
+    $zipShaPath = "$zipPath.sha256"
+    $ccxPath = Join-Path $stage "$packageName.ccx"
+    $ccxShaPath = "$ccxPath.sha256"
+    $ccxTempPath = "$ccxPath.zip"
 
-if (Test-Path -LiteralPath $packageDir) {
-    Remove-Item -LiteralPath $packageDir -Recurse -Force
-}
-if (Test-Path -LiteralPath $zipPath) {
-    Remove-Item -LiteralPath $zipPath -Force
-}
-if (Test-Path -LiteralPath $zipShaPath) {
-    Remove-Item -LiteralPath $zipShaPath -Force
-}
-if (Test-Path -LiteralPath $ccxPath) {
-    Remove-Item -LiteralPath $ccxPath -Force
-}
-if (Test-Path -LiteralPath $ccxShaPath) {
-    Remove-Item -LiteralPath $ccxShaPath -Force
-}
-if (Test-Path -LiteralPath $ccxTempPath) {
-    Remove-Item -LiteralPath $ccxTempPath -Force
-}
+    New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
 
-New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
-
-foreach ($relativePath in $pluginPayload) {
-    Copy-ReleaseFile -SourceRoot $uxpRoot -RelativePath $relativePath -DestinationRoot $packageDir
-}
-
-# A test candidate can override its install version without changing the public
-# source/update manifest. Keep the CCX identity and release manifest consistent.
-if ([string]$manifest.version -ne $PackageVersion) {
-    $packageManifestPath = Join-Path $packageDir "manifest.json"
-    $packageManifest = Get-Content -LiteralPath $packageManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $packageManifest.version = $PackageVersion
-    $packageManifest | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $packageManifestPath -Encoding UTF8
-}
-
-foreach ($relativePath in $documentationPayload) {
-    Copy-ReleaseFile -SourceRoot $repoRoot -RelativePath $relativePath -DestinationRoot $packageDir
-}
-
-$releaseDocs = @(
-    "INSTALL.md",
-    "RELEASE_NOTES.md",
-    "RUNTIME_SMOKE_CHECKLIST.md"
-)
-
-foreach ($docName in $releaseDocs) {
-    Copy-ReleaseFile -SourceRoot $PSScriptRoot -RelativePath $docName -DestinationRoot $packageDir
-}
-
-Write-ReleaseGuideHtml -DestinationRoot $packageDir -RelativePath $releaseGuideHtmlRelativePath
-
-$bundledFfmpegPayload = @()
-$bundledFfmpegInfo = [ordered]@{
-    included = $false
-    platform = ""
-    runtimePath = ""
-    version = ""
-    sha256 = ""
-    files = @()
-}
-if ($BundledFfmpegPath) {
-    $copiedFfmpeg = Copy-BundledFfmpeg -SourceFfmpegPath $BundledFfmpegPath -DestinationRoot $packageDir
-    $bundledFfmpegPayload = @($copiedFfmpeg.files)
-    $bundledFfmpegInfo = [ordered]@{
-        included = $true
-        platform = "win-x64"
-        runtimePath = $copiedFfmpeg.runtimePath
-        version = $copiedFfmpeg.version
-        sha256 = $copiedFfmpeg.sha256
-        files = @($copiedFfmpeg.files | ForEach-Object { Get-ReleaseFileRecord -RootPath $packageDir -RelativePath $_ })
+    foreach ($relativePath in $pluginPayload) {
+        Copy-ReleaseFile -SourceRoot $uxpRoot -RelativePath $relativePath -DestinationRoot $packageDir
     }
+
+    # A test candidate can override its install version without changing the public
+    # source/update manifest. Keep the CCX identity and release manifest consistent.
+    if ([string]$manifest.version -ne $PackageVersion) {
+        $packageManifestPath = Join-Path $packageDir "manifest.json"
+        $packageManifest = Get-Content -LiteralPath $packageManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $packageManifest.version = $PackageVersion
+        $packageManifest | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $packageManifestPath -Encoding UTF8
+    }
+
+    foreach ($relativePath in $documentationPayload) {
+        Copy-ReleaseFile -SourceRoot $repoRoot -RelativePath $relativePath -DestinationRoot $packageDir
+    }
+
+    $releaseDocs = @(
+        "INSTALL.md",
+        "RELEASE_NOTES.md",
+        "RUNTIME_SMOKE_CHECKLIST.md"
+    )
+
+    foreach ($docName in $releaseDocs) {
+        Copy-ReleaseFile -SourceRoot $PSScriptRoot -RelativePath $docName -DestinationRoot $packageDir
+    }
+
+    Write-ReleaseGuideHtml -DestinationRoot $packageDir -RelativePath $releaseGuideHtmlRelativePath
+
+    $bundledFfmpegPayload = @()
+    $bundledFfmpegInfo = [ordered]@{
+        included = $false
+        platform = ""
+        runtimePath = ""
+        version = ""
+        sha256 = ""
+        files = @()
+    }
+    if ($BundledFfmpegPath) {
+        $copiedFfmpeg = Copy-BundledFfmpeg -SourceFfmpegPath $BundledFfmpegPath -DestinationRoot $packageDir
+        $bundledFfmpegPayload = @($copiedFfmpeg.files)
+        $bundledFfmpegInfo = [ordered]@{
+            included = $true
+            platform = "win-x64"
+            runtimePath = $copiedFfmpeg.runtimePath
+            version = $copiedFfmpeg.version
+            sha256 = $copiedFfmpeg.sha256
+            files = @($copiedFfmpeg.files | ForEach-Object { Get-ReleaseFileRecord -RootPath $packageDir -RelativePath $_ })
+        }
+    }
+
+    $payloadRecords = foreach ($relativePath in $releasePayload) {
+        Get-ReleaseFileRecord -RootPath $packageDir -RelativePath $relativePath
+    }
+
+    $releaseManifest = [ordered]@{
+        schema = "ok-record.release-manifest.v1"
+        packageName = $packageName
+        defaultPackageName = $defaultPackageName
+        packageVersion = $PackageVersion
+        sealedDate = $SealedDate
+        pluginId = [string]$manifest.id
+        pluginName = [string]$manifest.name
+        uxpManifestVersion = [int]$manifest.manifestVersion
+        addonName = $addonName
+        gitCommit = $gitCommit
+        gitDirty = $gitDirty
+        verificationMode = $verificationMode
+        localVerificationPassed = $localVerificationPassed
+        localVerificationSkipped = $localVerificationSkipped
+        packageArchiveRoot = "plugin-payload-root"
+        inspectionArchiveRoot = "release-directory"
+        runtimeSmokeRequired = $true
+        runtimeSmokeStatus = "not-recorded-by-build"
+        generatedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
+        pluginPayload = @($payloadRecords)
+        bundledFfmpeg = $bundledFfmpegInfo
+    }
+
+    $releaseManifestPath = Join-Path $packageDir "release-manifest.json"
+    $releaseManifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $releaseManifestPath -Encoding UTF8
+
+    Compress-Archive -Path $packageDir -DestinationPath $zipPath -Force
+    Remove-ZipDirectoryEntries -ArchivePath $zipPath
+    $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+    "$zipHash  $(Split-Path -Leaf $zipPath)" | Set-Content -LiteralPath $zipShaPath -Encoding ASCII
+
+    Compress-Archive -Path (Join-Path $packageDir "*") -DestinationPath $ccxTempPath -Force
+    Remove-ZipDirectoryEntries -ArchivePath $ccxTempPath
+    Move-Item -LiteralPath $ccxTempPath -Destination $ccxPath -Force
+    $ccxHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ccxPath).Hash.ToLowerInvariant()
+    "$ccxHash  $(Split-Path -Leaf $ccxPath)" | Set-Content -LiteralPath $ccxShaPath -Encoding ASCII
+
+    $archiveRootEntries = @()
+    $archiveRootEntries += $releasePayload
+    $archiveRootEntries += $releaseDocs
+    $archiveRootEntries += $releaseGuideHtmlRelativePath
+    $archiveRootEntries += $bundledFfmpegPayload
+    $archiveRootEntries += "release-manifest.json"
+
+    $zipEntries = foreach ($relativePath in $archiveRootEntries) {
+        "$packageName/$relativePath"
+    }
+
+    Assert-ZipContainsEntries -ArchivePath $ccxPath -ExpectedEntries $archiveRootEntries
+    Assert-ZipDoesNotContainPrefix -ArchivePath $ccxPath -Prefix "$packageName/"
+    Assert-ZipDoesNotContainDirectoryEntries -ArchivePath $ccxPath
+    Assert-ZipContainsEntries -ArchivePath $zipPath -ExpectedEntries $zipEntries
+    Assert-ZipDoesNotContainDirectoryEntries -ArchivePath $zipPath
+
+    Invoke-CheckedStep "Publish verified package" {
+        node (Join-Path $PSScriptRoot "release-package.js") publish $stage $packageName release
+    }
+} finally {
+    Remove-PackageStage $OutputRoot $stage
 }
 
-$payloadRecords = foreach ($relativePath in $releasePayload) {
-    Get-ReleaseFileRecord -RootPath $packageDir -RelativePath $relativePath
-}
-
-$releaseManifest = [ordered]@{
-    schema = "ok-record.release-manifest.v1"
-    packageName = $packageName
-    defaultPackageName = $defaultPackageName
-    packageVersion = $PackageVersion
-    sealedDate = $SealedDate
-    pluginId = [string]$manifest.id
-    pluginName = [string]$manifest.name
-    uxpManifestVersion = [int]$manifest.manifestVersion
-    addonName = $addonName
-    gitCommit = $gitCommit
-    gitDirty = $gitDirty
-    verificationMode = $verificationMode
-    localVerificationPassed = $localVerificationPassed
-    localVerificationSkipped = $localVerificationSkipped
-    packageArchiveRoot = "plugin-payload-root"
-    inspectionArchiveRoot = "release-directory"
-    runtimeSmokeRequired = $true
-    runtimeSmokeStatus = "not-recorded-by-build"
-    generatedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
-    pluginPayload = @($payloadRecords)
-    bundledFfmpeg = $bundledFfmpegInfo
-}
-
-$releaseManifestPath = Join-Path $packageDir "release-manifest.json"
-$releaseManifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $releaseManifestPath -Encoding UTF8
-
-Compress-Archive -Path $packageDir -DestinationPath $zipPath -Force
-Remove-ZipDirectoryEntries -ArchivePath $zipPath
-$zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
-"$zipHash  $(Split-Path -Leaf $zipPath)" | Set-Content -LiteralPath $zipShaPath -Encoding ASCII
-
-Compress-Archive -Path (Join-Path $packageDir "*") -DestinationPath $ccxTempPath -Force
-Remove-ZipDirectoryEntries -ArchivePath $ccxTempPath
-Move-Item -LiteralPath $ccxTempPath -Destination $ccxPath -Force
-$ccxHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ccxPath).Hash.ToLowerInvariant()
-"$ccxHash  $(Split-Path -Leaf $ccxPath)" | Set-Content -LiteralPath $ccxShaPath -Encoding ASCII
-
-$archiveRootEntries = @()
-$archiveRootEntries += $releasePayload
-$archiveRootEntries += $releaseDocs
-$archiveRootEntries += $releaseGuideHtmlRelativePath
-$archiveRootEntries += $bundledFfmpegPayload
-$archiveRootEntries += "release-manifest.json"
-
-$zipEntries = foreach ($relativePath in $archiveRootEntries) {
-    "$packageName/$relativePath"
-}
-
-Assert-ZipContainsEntries -ArchivePath $ccxPath -ExpectedEntries $archiveRootEntries
-Assert-ZipDoesNotContainPrefix -ArchivePath $ccxPath -Prefix "$packageName/"
-Assert-ZipDoesNotContainDirectoryEntries -ArchivePath $ccxPath
-Assert-ZipContainsEntries -ArchivePath $zipPath -ExpectedEntries $zipEntries
-Assert-ZipDoesNotContainDirectoryEntries -ArchivePath $zipPath
-
-Write-Host "Release directory: $packageDir"
+$zipPath = Join-Path $OutputRoot "$packageName.zip"
+$ccxPath = Join-Path $OutputRoot "$packageName.ccx"
+Write-Host "Release directory: $finalDir"
 Write-Host "Release zip: $zipPath"
 Write-Host "Release zip SHA256: $zipHash"
 Write-Host "Release ccx: $ccxPath"

@@ -51,7 +51,7 @@ function createQualityPresetField({ presets, state, handlers }) {
     onChange: handlers.onFrameQualityPresetChange,
   });
   const resolutionSelect = createPresetSelect({
-    title: "分辨率预设",
+    title: "分辨率预设：限制录制帧和视频的长边，小画布保留原尺寸",
     options: presets.captureResolutionPresets,
     value: state.captureResolutionPresetId,
     onChange: handlers.onCaptureResolutionPresetChange,

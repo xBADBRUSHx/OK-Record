@@ -5,6 +5,7 @@ const SCHEMAS = {
   exportTaskProgress: "ok-record.export-task-progress.v1",
   clearRecordingResult: "ok-record.clear-recording-result.v1",
   scanResult: "ok-record.scan-result.v1",
+  stepScanResult: "ok-record.step-scan-result.v1",
   sequenceScanResult: "ok-record.sequence-scan-result.v1",
   projectInspection: "ok-record.project-inspection.v1",
 };
@@ -16,6 +17,7 @@ const REQUIRED_METHODS = [
   "scan_recordings",
   "inspect_recording_project",
   "scan_sequence",
+  "scan_steps",
   "clear_recording",
   "export_session",
   "export_sequence",
@@ -90,6 +92,10 @@ async function inspectRecordingProject(request) {
   return requireSchema(await callAddonMethod("inspect_recording_project", [request]), SCHEMAS.projectInspection, "Native inspect_recording_project");
 }
 
+async function scanSteps(request) {
+  return requireSchema(await callAddonMethod("scan_steps", [request]), SCHEMAS.stepScanResult, "Native scan_steps");
+}
+
 async function scanSequence(request) {
   return requireSchema(await callAddonMethod("scan_sequence", [request]), SCHEMAS.sequenceScanResult, "Native scan_sequence");
 }
@@ -110,8 +116,10 @@ async function cancelExport() {
   return callAddonMethod("cancel_export", []);
 }
 
-async function clearRecording(request) {
-  return requireSchema(await callAddonMethod("clear_recording", [request]), SCHEMAS.clearRecordingResult, "Native clear_recording");
+async function clearRecording(request, validateTarget) {
+  const addon = await loadAddon();
+  if (validateTarget) validateTarget();
+  return requireSchema(await addon.clear_recording(request), SCHEMAS.clearRecordingResult, "Native clear_recording");
 }
 
 module.exports = {
@@ -125,6 +133,7 @@ module.exports = {
   scanRecordings,
   inspectRecordingProject,
   scanSequence,
+  scanSteps,
   clearRecording,
   exportSession,
   exportSequence,

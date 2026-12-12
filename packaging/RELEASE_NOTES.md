@@ -1,5 +1,27 @@
 # OK-Record Release Notes
 
+## OK-Record v1.1.4 - 2026-12-12
+
+### 中文
+
+Windows 版，支持 Photoshop 2023 24.4.0 及以上版本。已在 Photoshop 2026 27.11 上进行实机测试。
+
+- 延时录制仅支持本地 8 位/通道 PSD、PSB。录制中改为 16 位或 32 位会停止采样，原画稿和已录帧会保留。16 位画稿仍可手动保存 8 位 PNG 步骤图。
+- 4K 按长边限制在 3840 像素以内，小图保持原尺寸。改进 sRGB 和 P3 画稿的明暗与色彩处理，手动步骤图保留透明度。
+- 修复切换文档、暂停和恢复时的录制状态。步骤图数量跟随当前目录。重试成功后会收起对应的失败提示。
+- 同名 PSD 和 PSB 共用目录时会先确认。录制时间线缺帧时会提示位置并阻止续写，清空前会核对文档和目录。
+- 改进混合画幅的选择、导出帧数和时长计算，减少长时间线的重复读取和绘画计时的频繁写入。
+
+### English
+
+Windows for Photoshop 2023 24.4.0 or later. Host checks ran in Photoshop 2026 27.11.
+
+- Automatic recording requires a local 8-bit PSD or PSB. Changing to 16 or 32 bits per channel stops sampling and preserves the document and existing frames. Manual steps from 16-bit documents remain available as 8-bit PNGs.
+- The 4K preset caps the long edge at 3840 pixels and keeps smaller images at their original size. Improved sRGB and P3 color handling. Manual PNGs retain transparency.
+- Recording follows document switches, pauses and resumes. Step counts follow the current folder. A successful retry dismisses the corresponding error.
+- Shared same-name PSD and PSB timelines require confirmation. Gaps block appending and identify the missing frame. Clearing rechecks the target document and folder.
+- Improved aspect ratio selection, exported frame counts and duration calculations. Reduced redundant reads on long timelines and timer writes while painting.
+
 ## OK-Record v1.1.3 - 2026-12-03
 
 ### 中文
@@ -111,29 +133,6 @@ Windows test release for Photoshop 2023 24.4.0 or newer.
 - Improve recovery of a confirmed damaged recording tail after interruption, preserving quarantined files and recovery details.
 - Export video in the background with actual progress and elapsed time, followed by a concise completion dialog and folder action.
 - Stabilize step-image document binding and recording state, and improve export-source detection and failure diagnostics.
-
-## Internal 1.0.9 candidate - export experience (2026-10-10)
-
-- Export runs as a background native task with real progress and elapsed time; 100% means the MP4 is saved. Hiding the panel keeps the job; plugin shutdown cancels unfinished work and preserves input frames.
-- Replace the verbose success alert with “视频已导出” and Open export folder / OK actions. Recovery details and troubleshooting logs remain available.
-- Keep step-image saving separate from recording/paused state and bind its source document and output directory throughout asynchronous capture.
-- Retain the accepted 1.0.8 CMYK, recovery, export-source and diagnostic fixes. Installation and real artwork acceptance are separate from source/package verification.
-
-## Internal 1.0.8 candidate - review fixes (2026-10-10)
-
-- Clear recording retires interrupted recovery plans while retaining quarantined originals; incomplete clears require an explicit retry.
-- Validate complete metadata JSON and reuse the validated frame snapshot within each write.
-- Preserve native timeline recovery when selecting a recording directory for export. Add an explicit “使用当前录制时间线” action for returning from an external source.
-- Report initial capture failures once, log manual failures with capture phase/width, and retain recovery details when a later export step fails.
-- Share safe package-target validation between Windows and macOS; apply macOS candidate versions before payload hashing.
-- Includes the previous CMYK and reliability candidate changes. Customer reproduction of Code 1000 and installed real-artwork acceptance remain pending; this is not a public release.
-
-## Unreleased - CMYK capture fix (2026-10-09)
-
-- Request RGB snapshots without changing the original document; fixes the reproduced Photoshop 25.12 crash when reading default CMYK image data.
-- Preserve 16-bit composite transparency by reading at source depth and quantizing returned RGB/alpha to the native 8-bit frame format.
-- Validate returned image metadata before reading pixel buffers; unsupported 32-bit HDR documents show an explicit error.
-- Public release metadata remains unchanged while creator/customer acceptance is pending.
 
 ## OK-Record v1.0.5 - 2026-09-25
 
@@ -262,10 +261,3 @@ Known limitations:
 - macOS builds must be produced and tested on a real Mac.
 - FFmpeg is bundled only in the `with-ffmpeg` package variant.
 - Live export cancellation and explicit FFmpeg path configuration are not included in this build.
-
-## Internal reliability candidate 1.0.7 (not published)
-
-- Exclude application color settings from scheduled canvas-change capture.
-- Preserve deferred capture intent; native write failures cannot be swallowed as host modal collisions.
-- Preserve damaged terminal frames and interrupted write artifacts before resuming/exporting a valid timeline.
-- Persist the latest fatal capture stage; diagnostic tool 1.1.0 includes it. Code 1000 root cause still requires a real interaction report.

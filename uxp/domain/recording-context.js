@@ -221,6 +221,31 @@ function isSessionForRecordingContext(session, context) {
   );
 }
 
+// A manual binding already represents an explicit project choice. The default
+// project drops the extension, so a PSD and PSB can otherwise join silently.
+function needsTimelineChoice(session, context) {
+  if (!isSessionForRecordingContext(session, context) || context.manualProjectOutputDir) {
+    return false;
+  }
+  if (session.documentKey && session.documentKey !== context.documentKey) {
+    return true;
+  }
+  const extension = session.documentExtension;
+  return extension ? extension !== getNativeExtension(context.documentPath) : Boolean(session.hasDocumentSibling);
+}
+
+function assertTimelineUsable(session) {
+  if (!session) return;
+  const missing = Number(session.firstMissingFrameIndex);
+  if (missing > 0 || session.contiguousFrames === false) {
+    const detail = missing > 0 ? `缺少第 ${missing} 帧或其元数据` : "帧编号不连续";
+    throw new Error(`录制时间线${detail}，无法续写或导出。请在副本中检查并补回原始文件，或指定新的保存目录。`);
+  }
+  if (session.exportable === false || session.exportFrameMetadataConsistent === false) {
+    throw new Error(session.exportBlockReason || `录制时间线帧格式不一致，请检查 ${session.inconsistentFrameName || "帧元数据"}。`);
+  }
+}
+
 function applyRecordingContextToSession(session, context) {
   return {
     ...session,
@@ -238,6 +263,9 @@ module.exports = {
   SUPPORTED_DOCUMENT_EXTENSIONS,
   LOCAL_PROJECT_DOCUMENT_REQUIRED_MESSAGE,
   applyRecordingContextToSession,
+  assertTimelineUsable,
+  getNativeExtension,
+  needsTimelineChoice,
   classifyRecordingContinuity,
   createDocumentIdentity,
   createManualProjectOutputBinding,

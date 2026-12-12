@@ -10,6 +10,7 @@ const {
   validatePackageName,
   validateReleaseTarget,
   stageManifestVersion,
+  publishPackage,
 } = require("../packaging/release-package");
 
 const command = path.join(__dirname, "..", "packaging", "release-package.js");
@@ -94,13 +95,30 @@ try {
   assert.equal(JSON.parse(fs.readFileSync(stagedManifest, "utf8")).version, "1.0.7");
   stageManifestVersion(stagedManifest, "1.0.7");
 
-  const windowsBuild = fs.readFileSync(path.join(__dirname, "..", "packaging", "build-release.ps1"), "utf8");
-  const macBuild = fs.readFileSync(path.join(__dirname, "..", "packaging", "build-release-mac.sh"), "utf8");
-  assert.equal((windowsBuild.match(/release-package\.js"\) validate-target/g) || []).length, 2);
-  assert.equal((macBuild.match(/release-package\.js" validate-target/g) || []).length, 2);
-  assert.match(windowsBuild, /Release package target before cleanup" \{\s*node \(Join-Path \$PSScriptRoot "release-package\.js"\) validate-target[^\n]*\n\}\s*if \(Test-Path -LiteralPath \$packageDir\)/);
-  assert.match(macBuild, /node "\$SCRIPT_DIR\/release-package\.js" validate-target[^\n]*\nrm -rf "\$PACKAGE_DIR"/);
-  assert.match(macBuild, /release-package\.js" stage-version/);
+  const pkg = "OK-Record";
+  const stage = fs.mkdtempSync(path.join(outputRoot, ".ok-record-build-"));
+  const outputs = [".zip", ".zip.sha256", ".ccx", ".ccx.sha256"].map(ext => pkg + ext);
+  outputs.push(path.join("release", pkg, "release-manifest.json"));
+  for (const dir of [stage, outputRoot]) {
+    fs.mkdirSync(path.join(dir, "release", pkg), { recursive: true });
+    for (const name of outputs) fs.writeFileSync(path.join(dir, name), dir === stage ? "new" : "old");
+  }
+  assert.throws(() => publishPackage(temporaryRoot, pkg, "release"), /staging directory/);
+  assert.throws(() => publishPackage(stage, "../other", "release"), /package name/);
+  const rename = fs.renameSync;
+  try {
+    fs.renameSync = (from, to) => {
+      if (from === path.join(stage, pkg + ".ccx")) throw new Error("destination locked");
+      rename(from, to);
+    };
+    assert.throws(() => publishPackage(stage, pkg, "release"), /destination locked/);
+  } finally {
+    fs.renameSync = rename;
+  }
+  for (const name of outputs) assert.equal(fs.readFileSync(path.join(outputRoot, name), "utf8"), "old");
+  assert.equal(run("publish", stage, pkg, "release").status, 0);
+  for (const name of outputs) assert.equal(fs.readFileSync(path.join(outputRoot, name), "utf8"), "new");
+  assert(!fs.readdirSync(outputRoot).some(name => name.startsWith(".ok-record-previous-")));
   console.log("release package boundary tests passed");
 } finally {
   assert.equal(path.dirname(path.resolve(temporaryRoot)), path.resolve(os.tmpdir()));

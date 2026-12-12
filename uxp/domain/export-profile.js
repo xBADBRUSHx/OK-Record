@@ -66,7 +66,22 @@ function getDurationParts(durationSeconds) {
 function calculateMaxExportedFrameCount(durationSeconds, outputFps) {
   const normalizedDurationSeconds = normalizeDurationSeconds(durationSeconds);
   const normalizedOutputFps = normalizeOutputFps(outputFps);
-  return Math.max(1, Math.floor((normalizedDurationSeconds * normalizedOutputFps) + 0.0000001));
+  return Math.max(1, Math.round(normalizedDurationSeconds * normalizedOutputFps));
+}
+
+function getAspectRatioChoices(groupsJson) {
+  const groups = JSON.parse(groupsJson || "[]");
+  if (!Array.isArray(groups) || groups.length < 2 || groups.some((group) =>
+    !group || !/^[1-9]\d*:[1-9]\d*$/.test(group.ratio) ||
+    !Number.isSafeInteger(group.frameCount) || group.frameCount < 1)) {
+    throw new Error("画幅比例统计不完整，请重新扫描序列。");
+  }
+  const max = groups.reduce((value, group) => Math.max(value, group.frameCount), 0);
+  return {
+    groups,
+    total: groups.reduce((sum, group) => sum + group.frameCount, 0),
+    candidates: groups.filter((group) => group.frameCount === max),
+  };
 }
 
 function calculateExportTiming(durationSeconds, frameCount, outputFps) {
@@ -163,6 +178,7 @@ module.exports = {
   calculateHoldSeconds,
   createExportProfile,
   getDurationParts,
+  getAspectRatioChoices,
   normalizeCrf,
   normalizeDurationSeconds,
   normalizeHoldSeconds,

@@ -2,12 +2,14 @@
 #include "export_color_frames.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -39,7 +41,7 @@ bool ParseIndexedSequenceFrame(
         return false;
     }
 
-    const std::string stem = framePath.stem().string();
+    const std::string stem = PathToUtf8(framePath.stem());
     if (stem.rfind(prefix, 0) != 0) {
         return false;
     }
@@ -51,16 +53,12 @@ bool ParseIndexedSequenceFrame(
     }
 
     uint32_t value = 0;
-    for (size_t offset = digitOffset; offset < stem.size(); ++offset) {
-        const char ch = stem[offset];
-        if (ch < '0' || ch > '9') {
-            return false;
-        }
-        value = (value * 10) + static_cast<uint32_t>(ch - '0');
-    }
-    if (value == 0) {
-        return false;
-    }
+    const auto end = stem.data() + stem.size();
+    const auto parsed = std::from_chars(stem.data() + digitOffset, end, value);
+    if (parsed.ptr != end) return false;
+    if (parsed.ec == std::errc::result_out_of_range)
+        throw std::runtime_error("Sequence frame index overflow: " + stem);
+    if (value == 0) return false;
 
     record = {
         value,
@@ -81,28 +79,72 @@ bool ParseExportableSequenceFrame(const fs::path& framePath, SequenceFrameRecord
 }
 
 void ComputeOutputDimensionsForAspectGroup(
-    const ExportAspectGroup& group,
-    uint32_t maxWidth,
+    const AspectRatioGroup& group,
+    uint32_t maxEdge,
     uint32_t& outputWidth,
     uint32_t& outputHeight) {
     outputWidth = group.maxWidth;
     outputHeight = group.maxHeight;
-    if (outputWidth > maxWidth) {
-        const double scale = static_cast<double>(maxWidth) / static_cast<double>(outputWidth);
-        outputWidth = maxWidth;
+    const uint32_t longEdge = std::max(outputWidth, outputHeight);
+    if (longEdge > maxEdge) {
+        const double scale = static_cast<double>(maxEdge) / longEdge;
+        outputWidth = static_cast<uint32_t>(std::llround(static_cast<double>(outputWidth) * scale));
         outputHeight = static_cast<uint32_t>(std::llround(static_cast<double>(outputHeight) * scale));
     }
     outputWidth = MakeEvenDimension(outputWidth);
     outputHeight = MakeEvenDimension(outputHeight);
 }
 
-uint32_t GreatestCommonDivisor(uint32_t lhs, uint32_t rhs) {
-    while (rhs != 0) {
-        const uint32_t next = lhs % rhs;
-        lhs = rhs;
-        rhs = next;
+void PrepareExportFrameSet(
+    ExportFrameSet& set,
+    const AspectRatioSummary& ratios,
+    const std::string& mode,
+    const std::string& key,
+    uint32_t maxEdge,
+    const std::atomic_bool* cancelled) {
+    CheckExportCancelled(cancelled);
+    const auto& groups = ratios.groups;
+    const bool mixed = groups.size() > 1;
+    if (mode == "strict" && mixed) {
+        throw std::runtime_error(u8"检测到多种画幅比例，请重新扫描并选择导出方式。\n"
+            "Source contains mixed aspect ratios. Choose pad or majority export.");
     }
-    return lhs == 0 ? 1 : lhs;
+
+    const auto* selected = &groups.front();
+    if (mode == "majority") {
+        // Checking the files again protects the confirmed choice if the
+        // source has changed since the panel scanned it.
+        if (!key.empty()) {
+            const auto match = std::find_if(groups.begin(), groups.end(), [&](const auto& group) {
+                return group.key == key && group.frameCount == ratios.majorityFrameCount;
+            });
+            if (match == groups.end())
+                throw std::runtime_error(u8"源帧比例已变化，请重新确认要导出的比例。\n"
+                    "The selected aspect ratio no longer has the most frames");
+            selected = &*match;
+        } else if (mixed && groups[1].frameCount == ratios.majorityFrameCount) {
+            throw std::runtime_error(u8"有多个比例的帧数并列最多，请选择要导出的比例。\n"
+                "Tied aspect ratios require an explicit aspectRatioKey");
+        }
+        if (mixed) {
+            auto& frames = set.frames;
+            const auto removed = std::remove_if(frames.begin(), frames.end(), [&](const ExportFrame& frame) {
+                CheckExportCancelled(cancelled);
+                return BuildAspectRatioKey(frame.metadata.width, frame.metadata.height) != selected->key;
+            });
+            set.aspectExcludedFrameCount = static_cast<uint32_t>(frames.end() - removed);
+            frames.erase(removed, frames.end());
+        }
+    }
+    set.metadata = set.frames.front().metadata;
+    set.padToOutput = mixed && mode == "pad";
+    ComputeOutputDimensionsForAspectGroup(*selected, maxEdge, set.outputWidth, set.outputHeight);
+    set.tempDir = set.sessionRoot / "temp";
+    set.exportsDir = set.sessionRoot / "exports";
+    set.logsDir = set.sessionRoot / "logs";
+    fs::create_directories(set.tempDir);
+    fs::create_directories(set.exportsDir);
+    fs::create_directories(set.logsDir);
 }
 
 #ifdef __APPLE__
@@ -208,29 +250,30 @@ bool ParseStepFrame(const fs::path& framePath, SequenceFrameRecord& record) {
     return ParseIndexedSequenceFrame(framePath, kStepFrameFilenamePrefix, kStepFrameIndexDigits, record);
 }
 
-std::vector<SequenceFrameRecord> CollectStepFrames(const fs::path& framesDir) {
-    std::vector<SequenceFrameRecord> frames;
-    if (!fs::exists(framesDir)) {
-        return frames;
-    }
-    if (!fs::is_directory(framesDir)) {
+StepFrameSummary ScanStepFrames(const fs::path& framesDir) {
+    StepFrameSummary summary;
+    if (!fs::exists(framesDir)) return summary;
+    if (!fs::is_directory(framesDir))
         throw std::runtime_error("Step output path is not a directory: " + PathToUtf8(framesDir));
-    }
 
+    // Restoring and appending a step only need names. Gaps left by the artist
+    // are allowed here; the stricter export scan checks sequence continuity.
     for (const auto& entry : fs::directory_iterator(framesDir)) {
-        if (!entry.is_regular_file()) {
-            continue;
-        }
         SequenceFrameRecord frame;
-        if (ParseStepFrame(entry.path(), frame)) {
-            frames.push_back(frame);
+        if (!entry.is_regular_file() || !ParseStepFrame(entry.path(), frame)) continue;
+        ++summary.frameCount;
+        if (frame.frameIndex > summary.lastFrameIndex) {
+            summary.lastFrameIndex = frame.frameIndex;
+            summary.lastFramePath = std::move(frame.framePath);
         }
     }
+    return summary;
+}
 
-    std::sort(frames.begin(), frames.end(), [](const SequenceFrameRecord& lhs, const SequenceFrameRecord& rhs) {
-        return lhs.frameIndex < rhs.frameIndex;
-    });
-    return frames;
+uint32_t StepFrameSummary::NextIndex() const {
+    if (lastFrameIndex == std::numeric_limits<uint32_t>::max())
+        throw std::runtime_error("Step frame index overflow");
+    return lastFrameIndex + 1;
 }
 
 std::vector<SequenceFrameRecord> CollectExportableSequenceFrames(
@@ -251,7 +294,7 @@ std::vector<SequenceFrameRecord> CollectExportableSequenceFrames(
         }
         SequenceFrameRecord frame;
         if (ParseExportableSequenceFrame(entry.path(), frame)) {
-            frames.push_back(frame);
+            frames.push_back(std::move(frame));
         }
     }
 
@@ -264,11 +307,13 @@ std::vector<SequenceFrameRecord> CollectExportableSequenceFrames(
 
     const std::string prefix = frames.front().filenamePrefix;
     const std::string extension = frames.front().frameExtension;
-    const uint32_t indexDigits = frames.front().indexDigits;
+    const size_t minimumDigits = frames.front().indexDigits;
     uint32_t expectedIndex = frames.front().frameIndex;
     for (const SequenceFrameRecord& frame : frames) {
         CheckExportCancelled(cancelled);
-        if (frame.filenamePrefix != prefix || frame.frameExtension != extension || frame.indexDigits != indexDigits) {
+        // A fixed padding width is a minimum: step_999 is followed by step_1000.
+        const size_t digits = std::max(minimumDigits, std::to_string(frame.frameIndex).size());
+        if (frame.filenamePrefix != prefix || frame.frameExtension != extension || frame.indexDigits != digits) {
             throw std::runtime_error("Sequence directory contains mixed frame naming or image formats: " + PathToUtf8(framesDir));
         }
         if (frame.frameIndex != expectedIndex) {
@@ -277,17 +322,6 @@ std::vector<SequenceFrameRecord> CollectExportableSequenceFrames(
         ++expectedIndex;
     }
     return frames;
-}
-
-uint32_t FindNextStepFrameIndex(const fs::path& framesDir) {
-    uint32_t highestFrameIndex = 0;
-    for (const SequenceFrameRecord& frame : CollectStepFrames(framesDir)) {
-        highestFrameIndex = std::max(highestFrameIndex, frame.frameIndex);
-    }
-    if (highestFrameIndex == std::numeric_limits<uint32_t>::max()) {
-        throw std::runtime_error("Step frame index overflow");
-    }
-    return highestFrameIndex + 1;
 }
 
 FrameStorageSpec GetSequenceFrameStorageSpec(const SequenceFrameRecord& frame) {
@@ -311,73 +345,32 @@ uint32_t MakeEvenDimension(uint32_t value) {
     return (value % 2 == 0) ? value : value - 1;
 }
 
-std::string BuildAspectRatioKey(uint32_t width, uint32_t height) {
-    if (width == 0 || height == 0) {
-        return "0:0";
-    }
-    const uint32_t divisor = GreatestCommonDivisor(width, height);
-    return std::to_string(width / divisor) + ":" + std::to_string(height / divisor);
-}
+namespace {
 
-void AddExportAspectGroupFrame(std::vector<ExportAspectGroup>& groups, uint32_t width, uint32_t height) {
-    const std::string key = BuildAspectRatioKey(width, height);
-    auto group = std::find_if(groups.begin(), groups.end(), [&key](const ExportAspectGroup& candidate) {
-        return candidate.key == key;
-    });
-    if (group == groups.end()) {
-        groups.push_back({key, 0, 0, 0});
-        group = groups.end() - 1;
-    }
-    group->frameCount += 1;
-    group->maxWidth = std::max(group->maxWidth, width);
-    group->maxHeight = std::max(group->maxHeight, height);
-}
+struct ImageDimensions {
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
 
-ExportAspectGroup SelectMajorityAspectGroup(std::vector<ExportAspectGroup> groups) {
-    if (groups.empty()) {
-        return {};
+class SequenceDimensionReader {
+public:
+    ImageDimensions Read(const fs::path& imagePath) const;
+#ifdef _WIN32
+    SequenceDimensionReader() {
+        CheckWicResult(
+            CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
+            "Unable to create WIC imaging factory");
     }
-    std::sort(groups.begin(), groups.end(), [](const ExportAspectGroup& lhs, const ExportAspectGroup& rhs) {
-        if (lhs.frameCount != rhs.frameCount) {
-            return lhs.frameCount > rhs.frameCount;
-        }
-        return lhs.key < rhs.key;
-    });
-    return groups.front();
-}
 
-std::string BuildExportAspectGroupsJson(std::vector<ExportAspectGroup> groups) {
-    std::sort(groups.begin(), groups.end(), [](const ExportAspectGroup& lhs, const ExportAspectGroup& rhs) {
-        if (lhs.frameCount != rhs.frameCount) {
-            return lhs.frameCount > rhs.frameCount;
-        }
-        return lhs.key < rhs.key;
-    });
-    std::ostringstream json;
-    json << "[";
-    for (size_t index = 0; index < groups.size(); ++index) {
-        const ExportAspectGroup& group = groups[index];
-        if (index > 0) {
-            json << ",";
-        }
-        json << "{\"ratio\":\"" << JsonEscape(group.key) << "\",";
-        json << "\"frameCount\":" << group.frameCount << ",";
-        json << "\"maxWidth\":" << group.maxWidth << ",";
-        json << "\"maxHeight\":" << group.maxHeight << "}";
-    }
-    json << "]";
-    return json.str();
-}
+private:
+    WicApartment com;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+#endif
+};
 
 #ifdef _WIN32
-ImageDimensions ReadEncodedImageDimensions(const fs::path& imagePath) {
-    WicApartment com;
+ImageDimensions SequenceDimensionReader::Read(const fs::path& imagePath) const {
     using Microsoft::WRL::ComPtr;
-    ComPtr<IWICImagingFactory> factory;
-    CheckWicResult(
-        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
-        "Unable to create WIC imaging factory");
-
     ComPtr<IWICBitmapDecoder> decoder;
     CheckWicResult(
         factory->CreateDecoderFromFilename(
@@ -401,7 +394,7 @@ ImageDimensions ReadEncodedImageDimensions(const fs::path& imagePath) {
     return {width, height};
 }
 #elif defined(__APPLE__)
-ImageDimensions ReadEncodedImageDimensions(const fs::path& imagePath) {
+ImageDimensions SequenceDimensionReader::Read(const fs::path& imagePath) const {
     CfPtr<CFURLRef> url(CreateFileUrl(imagePath));
     ThrowIfFalse(static_cast<bool>(url), "Unable to create image URL for dimension read");
 
@@ -418,46 +411,67 @@ ImageDimensions ReadEncodedImageDimensions(const fs::path& imagePath) {
     return dimensions;
 }
 #else
-ImageDimensions ReadEncodedImageDimensions(const fs::path& imagePath) {
+ImageDimensions SequenceDimensionReader::Read(const fs::path& imagePath) const {
     (void)imagePath;
     throw std::runtime_error("Image dimension probing is not implemented on this platform");
 }
 #endif
 
+}  // namespace
+
+AspectRatioSummary AnalyzeSequenceFrames(
+    const std::vector<SequenceFrameRecord>& frames,
+    std::vector<ExportFrame>* exportFrames,
+    const std::atomic_bool* cancelled) {
+    AspectRatioSummary ratios;
+    if (frames.empty()) return ratios;
+    const auto storage = GetSequenceFrameStorageSpec(frames.front());
+    if (exportFrames) exportFrames->reserve(frames.size());
+    SequenceDimensionReader reader;
+    for (const auto& frame : frames) {
+        CheckExportCancelled(cancelled);
+        const auto dimensions = reader.Read(frame.framePath);
+        if (!dimensions.width || !dimensions.height)
+            throw std::runtime_error("Unable to read sequence frame dimensions: " + PathToUtf8(frame.framePath));
+        ratios.Add(dimensions.width, dimensions.height);
+        if (!exportFrames) continue;
+        FrameMetadata metadata;
+        metadata.width = dimensions.width;
+        metadata.height = dimensions.height;
+        metadata.components = 4;
+        metadata.componentSize = 8;
+        metadata.pixelFormat = "encoded";
+        metadata.frameStorageFormat = storage.storageFormat;
+        metadata.frameExtension = storage.frameExtension;
+        exportFrames->push_back({frame.frameIndex, frame.frameName, frame.framePath, {}, std::move(metadata)});
+    }
+    ratios.Finish();
+    return ratios;
+}
+
 ExportFrameSet BuildTimelineExportFrameSet(
     const TimelineExportFrameSetRequest& request,
-    const TailRecoveryResult* completedRecovery,
+    TailRecoveryResult* recovery,
     const std::atomic_bool* cancelled) {
     CheckExportCancelled(cancelled);
-    const fs::path recordingsRoot = GetRecordingsRootPath(request.outputDir);
-    const fs::path sessionRoot = recordingsRoot;
-    const fs::path framesDir = sessionRoot / "frames";
-    const fs::path tempDir = sessionRoot / "temp";
-    const fs::path exportsDir = sessionRoot / "exports";
-    const fs::path logsDir = sessionRoot / "logs";
-
-    if (!fs::exists(sessionRoot) || !fs::is_directory(sessionRoot)) {
-        throw std::runtime_error("Export recording timeline directory does not exist: " + PathToUtf8(sessionRoot));
+    ExportFrameSet set;
+    set.sessionRoot = GetRecordingsRootPath(request.outputDir);
+    set.sourcePath = set.sessionRoot;
+    set.framesDir = set.sessionRoot / "frames";
+    if (!fs::is_directory(set.sessionRoot)) {
+        throw std::runtime_error("Export recording timeline directory does not exist: " + PathToUtf8(set.sessionRoot));
     }
 
-    const TailRecoveryResult tailRecovery = completedRecovery ?
-        *completedRecovery : RecoverDamagedCommittedTail(framesDir, cancelled);
-    CheckExportCancelled(cancelled);
-    auto committed = CollectCommittedFrames(framesDir, cancelled);
+    // Report completed recovery even if a later check fails or the user cancels.
+    auto committed = RecoverAndCollectCommittedFrames(set.framesDir, recovery ? *recovery : set.tailRecovery, cancelled);
+    if (recovery) set.tailRecovery = *recovery;
     CheckExportCancelled(cancelled);
     if (committed.empty()) {
-        throw std::runtime_error("Export recording timeline has no completed frames: " + PathToUtf8(sessionRoot));
+        throw std::runtime_error("Export recording timeline has no completed frames: " + PathToUtf8(set.sessionRoot));
     }
 
-    FrameMetadata firstMetadata = ReadFrameMetadata(committed.front().metadataJson);
-    if (!IsEightBitRgbSourceMetadata(firstMetadata)) {
-        throw std::runtime_error("Current export only supports frames captured from 8-bit RGB or RGBA source pixels");
-    }
-    const FrameStorageSpec storageSpec = GetFrameStorageSpecFromMetadata(firstMetadata);
-
-    std::vector<ExportFrame> frames;
-    frames.reserve(committed.size());
-    std::vector<ExportAspectGroup> aspectGroups;
+    set.frames.reserve(committed.size());
+    AspectRatioSummary ratios;
     uint32_t expectedFrameIndex = 1;
     for (auto& frame : committed) {
         CheckExportCancelled(cancelled);
@@ -467,55 +481,21 @@ ExportFrameSet BuildTimelineExportFrameSet(
         ++expectedFrameIndex;
 
         FrameMetadata metadata = ReadFrameMetadata(frame.metadataJson);
-        if (!IsTimelineFrameFormatCompatible(firstMetadata, metadata)) {
+        if (set.frames.empty()) {
+            if (!IsEightBitRgbSourceMetadata(metadata)) {
+                throw std::runtime_error("Current export only supports frames captured from 8-bit RGB or RGBA source pixels");
+            }
+            set.storageSpec = GetFrameStorageSpecFromMetadata(metadata);
+        } else if (!IsTimelineFrameFormatCompatible(set.frames.front().metadata, metadata)) {
             throw std::runtime_error("Export frame metadata is inconsistent: " + PathToUtf8(frame.metadataPath));
         }
-        AddExportAspectGroupFrame(aspectGroups, metadata.width, metadata.height);
-        frames.push_back({frame.frameIndex, std::move(frame.frameName), std::move(frame.framePath), std::move(frame.metadataPath), std::move(metadata)});
+        ratios.Add(metadata.width, metadata.height);
+        set.frames.push_back({frame.frameIndex, std::move(frame.frameName), std::move(frame.framePath),
+            std::move(frame.metadataPath), std::move(metadata)});
     }
-
-    const ExportAspectGroup majorityGroup = SelectMajorityAspectGroup(aspectGroups);
-    const bool mixedAspectRatios = aspectGroups.size() > 1;
-    if (mixedAspectRatios && request.aspectRatioMode == "strict") {
-        throw std::runtime_error("Recording timeline contains mixed aspect ratios. Choose pad or majority export.");
-    }
-    if (request.aspectRatioMode == "majority") {
-        frames.erase(std::remove_if(frames.begin(), frames.end(), [&majorityGroup, cancelled](const ExportFrame& frame) {
-            CheckExportCancelled(cancelled);
-            const auto& metadata = frame.metadata;
-            return BuildAspectRatioKey(metadata.width, metadata.height) != majorityGroup.key;
-        }), frames.end());
-        if (frames.empty()) {
-            throw std::runtime_error("Majority aspect-ratio export has no frames");
-        }
-    }
-    const FrameMetadata selectedFirstMetadata = frames.front().metadata;
-
-    fs::create_directories(tempDir);
-    fs::create_directories(exportsDir);
-    fs::create_directories(logsDir);
-
-    uint32_t outputWidth = selectedFirstMetadata.width;
-    uint32_t outputHeight = selectedFirstMetadata.height;
-    ComputeOutputDimensionsForAspectGroup(majorityGroup, request.maxWidth, outputWidth, outputHeight);
-    const bool padToOutput = mixedAspectRatios && request.aspectRatioMode == "pad";
-
-    return {
-        sessionRoot,
-        framesDir,
-        tempDir,
-        exportsDir,
-        logsDir,
-        std::move(frames),
-        selectedFirstMetadata,
-        storageSpec,
-        outputWidth,
-        outputHeight,
-        padToOutput,
-        "timeline",
-        sessionRoot,
-        tailRecovery,
-    };
+    ratios.Finish();
+    PrepareExportFrameSet(set, ratios, request.aspectRatioMode, request.aspectRatioKey, request.maxWidth, cancelled);
+    return set;
 }
 
 ExportFrameSet BuildSequenceExportFrameSet(
@@ -528,65 +508,15 @@ ExportFrameSet BuildSequenceExportFrameSet(
         throw std::runtime_error("Sequence directory has no exportable frames: " + PathToUtf8(framesDir));
     }
 
-    const FrameStorageSpec storageSpec = GetSequenceFrameStorageSpec(sequenceFrames.front());
-    std::vector<ExportFrame> frames;
-    frames.reserve(sequenceFrames.size());
-    std::vector<ExportAspectGroup> aspectGroups;
-    for (const auto& frame : sequenceFrames) {
-        CheckExportCancelled(cancelled);
-        const auto dimensions = ReadEncodedImageDimensions(frame.framePath);
-        if (!dimensions.width || !dimensions.height)
-            throw std::runtime_error("Unable to read sequence frame dimensions: " + PathToUtf8(frame.framePath));
-        FrameMetadata metadata;
-        metadata.width = dimensions.width;
-        metadata.height = dimensions.height;
-        metadata.components = 4;
-        metadata.componentSize = 8;
-        metadata.pixelFormat = "encoded";
-        metadata.frameStorageFormat = storageSpec.storageFormat;
-        metadata.frameExtension = storageSpec.frameExtension;
-        frames.push_back({frame.frameIndex, frame.frameName, frame.framePath, {}, std::move(metadata)});
-        AddExportAspectGroupFrame(aspectGroups, dimensions.width, dimensions.height);
-    }
-    const ExportAspectGroup majorityGroup = SelectMajorityAspectGroup(aspectGroups);
-    const bool mixedAspectRatios = aspectGroups.size() > 1;
-    if (mixedAspectRatios && request.aspectRatioMode == "strict") {
-        throw std::runtime_error("Sequence directory contains mixed aspect ratios. Choose pad or majority export.");
-    }
-
-    const fs::path sequenceRoot = GetSequenceExportRoot(framesDir);
-    const fs::path tempDir = sequenceRoot / "temp";
-    const fs::path exportsDir = sequenceRoot / "exports";
-    const fs::path logsDir = sequenceRoot / "logs";
-    fs::create_directories(tempDir);
-    fs::create_directories(exportsDir);
-    fs::create_directories(logsDir);
-
-    if (request.aspectRatioMode == "majority") {
-        frames.erase(std::remove_if(frames.begin(), frames.end(), [&](const ExportFrame& frame) {
-            CheckExportCancelled(cancelled);
-            return BuildAspectRatioKey(frame.metadata.width, frame.metadata.height) != majorityGroup.key;
-        }), frames.end());
-    }
-    const FrameMetadata metadata = frames.front().metadata;
-    uint32_t outputWidth, outputHeight;
-    ComputeOutputDimensionsForAspectGroup(majorityGroup, request.maxWidth, outputWidth, outputHeight);
-    const bool padToOutput = mixedAspectRatios && request.aspectRatioMode == "pad";
-    return {
-        sequenceRoot,
-        framesDir,
-        tempDir,
-        exportsDir,
-        logsDir,
-        std::move(frames),
-        metadata,
-        storageSpec,
-        outputWidth,
-        outputHeight,
-        padToOutput,
-        "directory",
-        framesDir,
-    };
+    ExportFrameSet set;
+    set.sourceType = "directory";
+    set.sourcePath = framesDir;
+    set.framesDir = framesDir;
+    set.sessionRoot = GetSequenceExportRoot(framesDir);
+    set.storageSpec = GetSequenceFrameStorageSpec(sequenceFrames.front());
+    const auto ratios = AnalyzeSequenceFrames(sequenceFrames, &set.frames, cancelled);
+    PrepareExportFrameSet(set, ratios, request.aspectRatioMode, request.aspectRatioKey, request.maxWidth, cancelled);
+    return set;
 }
 
 }  // namespace ok_record

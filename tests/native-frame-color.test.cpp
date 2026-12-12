@@ -1,3 +1,4 @@
+#include "export_color_frames.h"
 #include "rgb_icc_profile.h"
 #include "wic_frame_io.h"
 
@@ -69,6 +70,28 @@ void AssertCapturedFrameColors(const std::filesystem::path& root) {
                 std::array<uint8_t, 8> pixels{};
                 CheckWicResult(straight->CopyPixels(nullptr, 8, 8, pixels.data()), "Read step PNG pixels");
                 if (pixels != rgba) throw std::runtime_error("Step PNG changed RGB or alpha");
+
+                ExportFrame recorded{};
+                recorded.framePath = path;
+                recorded.metadata = frame;
+                const auto staged = root / (profile + "-export.png");
+                ExportColorFrames colors;
+                colors.WriteSrgbPng(recorded, false, staged, 2, 1, false, nullptr);
+                CheckWicResult(factory->CreateDecoderFromFilename(staged.c_str(), nullptr, GENERIC_READ,
+                    WICDecodeMetadataCacheOnDemand, decoder.ReleaseAndGetAddressOf()), "Open video input PNG");
+                CheckWicResult(decoder->GetFrame(0, decoded.ReleaseAndGetAddressOf()), "Read video input PNG");
+                CheckWicResult(WICConvertBitmapSource(GUID_WICPixelFormat24bppRGB, decoded.Get(),
+                    straight.ReleaseAndGetAddressOf()), "Read normalized sRGB");
+                std::array<uint8_t, 6> normalized{};
+                CheckWicResult(straight->CopyPixels(nullptr, 6, 6, normalized.data()), "Read normalized pixels");
+                // Half-opacity green on white, then Display P3 to sRGB when applicable.
+                const std::array<uint8_t, 6> reference = profile == "Display P3"
+                    ? std::array<uint8_t, 6>{111, 229, 164, 255, 255, 255}
+                    : std::array<uint8_t, 6>{142, 226, 169, 255, 255, 255};
+                for (size_t i = 0; i < normalized.size(); ++i) {
+                    if (std::abs(normalized[i] - reference[i]) > 2)
+                        throw std::runtime_error("Recorded frame did not reach the expected sRGB color on white");
+                }
             }
         }
     }

@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'staging.ps1')
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -13,33 +14,6 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $OutputRoot) {
     $OutputRoot = Join-Path $repoRoot "dist"
-}
-
-function Assert-ChildPath {
-    param(
-        [string]$ParentPath,
-        [string]$ChildPath
-    )
-
-    $parentFull = [System.IO.Path]::GetFullPath($ParentPath).TrimEnd("\", "/")
-    $childFull = [System.IO.Path]::GetFullPath($ChildPath)
-    if (-not $childFull.StartsWith($parentFull + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to operate outside output root: $childFull"
-    }
-}
-
-function Copy-UserPackageFile {
-    param(
-        [string]$SourcePath,
-        [string]$DestinationPath
-    )
-
-    if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
-        throw "Missing user-package input file: $SourcePath"
-    }
-    $destinationParent = Split-Path -Parent $DestinationPath
-    New-Item -ItemType Directory -Path $destinationParent -Force | Out-Null
-    Copy-Item -LiteralPath $SourcePath -Destination $DestinationPath -Force
 }
 
 function Read-CcxJsonEntry {
@@ -93,17 +67,51 @@ function Read-CcxMetadata {
             $bundle.included -ne $ExpectBundledFfmpeg) {
             throw "CCX FFmpeg variant does not match its user-package role: $Path"
         }
-        $runtimeEntries = @($archive.Entries | Where-Object { $_.FullName -ceq "vendor/ffmpeg/win/x64/ffmpeg.exe" })
+        # Version and Git commit can both match a different local trial.
+        $files = @{}
+        foreach ($entry in $archive.Entries) {
+            $name = $entry.FullName.Replace('\','/')
+            if ($name.EndsWith('/')) { continue }
+            if ($name -match '(^|/)\.\.?(/|$)|^/|:|//') { throw "Invalid CCX file path: $name" }
+            if ($files.ContainsKey($name)) { throw "Duplicate CCX file: $name" }
+            $stream = $entry.Open()
+            try { $files[$name] = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+            finally { $stream.Dispose() }
+        }
+        $runtime = 'vendor/ffmpeg/win/x64/ffmpeg.exe'
         if ($ExpectBundledFfmpeg) {
-            if ($runtimeEntries.Count -ne 1 -or
-                [string]$bundle.runtimePath -cne "vendor/ffmpeg/win/x64/ffmpeg.exe" -or
-                @($archive.Entries | Where-Object { $_.FullName -like "vendor/ffmpeg/licenses/*" -and -not $_.FullName.EndsWith("/") }).Count -eq 0) {
+            if (!$files.ContainsKey($runtime) -or [string]$bundle.runtimePath -cne $runtime -or
+                @($files.Keys | Where-Object { $_ -clike 'vendor/ffmpeg/licenses/*' }).Count -eq 0) {
                 throw "Bundled CCX is missing its FFmpeg runtime or license: $Path"
             }
-        } elseif ($runtimeEntries.Count -ne 0) {
+            if ($files[$runtime] -ne [string]$bundle.sha256) { throw "Bundled FFmpeg checksum mismatch: $Path" }
+        } elseif ($files.ContainsKey($runtime)) {
             throw "Lightweight CCX unexpectedly contains bundled FFmpeg: $Path"
         }
-        return [pscustomobject]@{ Version = $version; PluginId = [string]$manifest.id }
+        $listed = @{}
+        foreach ($item in @($releaseManifest.pluginPayload) + @($bundle.files)) {
+            if ($null -eq $item) { continue }
+            $name = [string]$item.path
+            if (!$name -or $listed.ContainsKey($name) -or !$files.ContainsKey($name) -or $files[$name] -ne $item.sha256) {
+                throw "CCX payload does not match release manifest: $Path :: $name"
+            }
+            $listed[$name] = $true
+        }
+        foreach ($name in @('manifest.json','main.js','win/x64/ok-record-addon.uxpaddon','docs/index.html')) {
+            if (!$listed.ContainsKey($name)) { throw "Missing required CCX file: $name" }
+        }
+        $files.Remove('release-manifest.json')
+        foreach ($name in @($files.Keys)) {
+            if ($name.StartsWith('vendor/ffmpeg/')) {
+                if (!$ExpectBundledFfmpeg -or !$listed.ContainsKey($name)) { throw "Unexpected FFmpeg payload: $name" }
+                $files.Remove($name)
+            } elseif (!$listed.ContainsKey($name) -and $name -notin @(
+                'INSTALL.md','RELEASE_NOTES.md','RUNTIME_SMOKE_CHECKLIST.md','OK-Record-User-Guide.html'
+            )) {
+                throw "Unlisted CCX payload: $name"
+            }
+        }
+        return [pscustomobject]@{ Version = $version; PluginId = [string]$manifest.id; Files = $files }
     } finally {
         $archive.Dispose()
     }
@@ -115,56 +123,61 @@ if (-not $LiteInstallerPath) {
 if (-not $BundledInstallerPath) {
     $BundledInstallerPath = Join-Path $OutputRoot "OK-Record_with-ffmpeg.ccx"
 }
-$liteMetadata = Read-CcxMetadata -Path $LiteInstallerPath -ExpectBundledFfmpeg $false
-$bundledMetadata = Read-CcxMetadata -Path $BundledInstallerPath -ExpectBundledFfmpeg $true
-if ($liteMetadata.Version -cne $bundledMetadata.Version -or $liteMetadata.PluginId -cne $bundledMetadata.PluginId) {
-    throw "User-package installers must have the same plugin identity and version."
+
+# Validate the actual copies that will be shipped.
+$stage = New-PackageStage $OutputRoot
+try {
+    $packageDir = Join-Path $stage 'payload'
+    New-Item -ItemType Directory -Path $packageDir | Out-Null
+    $lite = Join-Path $packageDir 'OK-Record.ccx'
+    $bundled = Join-Path $packageDir 'OK-Record_with-ffmpeg.ccx'
+    Copy-Item -LiteralPath $LiteInstallerPath -Destination $lite
+    Copy-Item -LiteralPath $BundledInstallerPath -Destination $bundled
+    $liteMetadata = Read-CcxMetadata -Path $lite -ExpectBundledFfmpeg $false
+    $bundledMetadata = Read-CcxMetadata -Path $bundled -ExpectBundledFfmpeg $true
+    if ($liteMetadata.Version -cne $bundledMetadata.Version -or $liteMetadata.PluginId -cne $bundledMetadata.PluginId) {
+        throw "User-package installers must have the same plugin identity and version."
+    }
+    $shared = $liteMetadata.Files
+    $other = $bundledMetadata.Files
+    foreach ($name in @($shared.Keys) + @($other.Keys)) {
+        if ($shared[$name] -ne $other[$name]) { throw "CCX shared content differs: $name" }
+    }
+    $version = $liteMetadata.Version
+    if (-not $PackageName) { $PackageName = "OK-Record_v${version}_User-Package" }
+    if ($PackageName.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0 -or $PackageName -match '[. ]$') {
+        throw "Invalid user package name."
+    }
+    if ($PackageName -ne 'payload') {
+        Rename-Item -LiteralPath $packageDir -NewName $PackageName
+        $packageDir = Join-Path $stage $PackageName
+    }
+
+    # Take local help from the verified installer even when the checkout has moved on.
+    $archive = [IO.Compression.ZipFile]::OpenRead((Join-Path $packageDir 'OK-Record.ccx'))
+    try {
+        $guide = $archive.Entries | Where-Object { $_.FullName.Replace('\','/') -ceq 'docs/index.html' }
+        $reader = [IO.StreamReader]::new($guide.Open())
+        try { $html = $reader.ReadToEnd().Replace('images/', 'docs/images/') }
+        finally { $reader.Dispose() }
+        [IO.File]::WriteAllText((Join-Path $packageDir "OK-Record-User-Guide.html"), $html, [Text.UTF8Encoding]::new($false))
+        $imagesDir = Join-Path $packageDir 'docs\images'
+        [void][IO.Directory]::CreateDirectory($imagesDir)
+        foreach ($entry in $archive.Entries) {
+            if ($entry.FullName.Replace('\','/') -match '^docs/images/([^/\\:]+\.(png|jpe?g|webp|gif|svg))$') {
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $imagesDir $Matches[1]))
+            }
+        }
+    } finally { $archive.Dispose() }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'USER_PACKAGE_README.txt') -Destination (Join-Path $packageDir "README.txt")
+
+    $zipPath = Join-Path $stage "$PackageName.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($packageDir, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $true)
+    $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+    Set-Content -LiteralPath "$zipPath.sha256" -Value "$zipHash  $PackageName.zip" -Encoding ASCII
+    node (Join-Path $PSScriptRoot 'release-package.js') publish $stage $PackageName user
+    if ($LASTEXITCODE -ne 0) { throw 'Could not publish user package.' }
+    Write-Host "User package created: $(Join-Path $OutputRoot "$PackageName.zip")"
+} finally {
+    Remove-PackageStage $OutputRoot $stage
 }
-$version = $liteMetadata.Version
-if (-not $PackageName) {
-    $PackageName = "OK-Record_v${version}_User-Package"
-}
-
-$outputFull = [System.IO.Path]::GetFullPath($OutputRoot)
-$stagingRoot = Join-Path $OutputRoot "user-package"
-$packageDir = Join-Path $stagingRoot $PackageName
-$zipPath = Join-Path $OutputRoot "$PackageName.zip"
-
-Assert-ChildPath -ParentPath $outputFull -ChildPath $packageDir
-Assert-ChildPath -ParentPath $stagingRoot -ChildPath $packageDir
-Assert-ChildPath -ParentPath $outputFull -ChildPath $zipPath
-
-if (Test-Path -LiteralPath $packageDir) {
-    Remove-Item -LiteralPath $packageDir -Recurse -Force
-}
-New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
-
-Copy-UserPackageFile -SourcePath $LiteInstallerPath -DestinationPath (Join-Path $packageDir "OK-Record.ccx")
-Copy-UserPackageFile -SourcePath $BundledInstallerPath -DestinationPath (Join-Path $packageDir "OK-Record_with-ffmpeg.ccx")
-
-$guidePath = Join-Path $packageDir "OK-Record-User-Guide.html"
-$guideHtml = Get-Content -LiteralPath (Join-Path $repoRoot "docs\index.html") -Raw -Encoding UTF8
-$guideHtml = $guideHtml.Replace("images/", "docs/images/")
-[System.IO.File]::WriteAllText($guidePath, $guideHtml, [System.Text.UTF8Encoding]::new($false))
-
-$sourceImagesDir = Join-Path $repoRoot "docs\images"
-if (Test-Path -LiteralPath $sourceImagesDir -PathType Container) {
-    $targetImagesDir = Join-Path $packageDir "docs\images"
-    New-Item -ItemType Directory -Path $targetImagesDir -Force | Out-Null
-    Copy-Item -Path (Join-Path $sourceImagesDir "*") -Destination $targetImagesDir -Force
-}
-
-$readmeBase64 = "T0sgUmVjb3JkIOeUqOaIt+WuieijheWMhQoK5LyY5YWI5a6J6KOF77yaCk9LLVJlY29yZF93aXRoLWZmbXBlZy5jY3gK6L+Z5Liq54mI5pys5bey57uP5YaF572uIEZGbXBlZ++8jOWuieijheWQjuWPr+S7peebtOaOpeWvvOWHuiBNUDTjgIIKCui9u+mHj+eJiO+8mgpPSy1SZWNvcmQuY2N4Cui/meS4queJiOacrOS4jeWGhee9riBGRm1wZWfjgILlj6rmnInlnKjns7vnu58gUEFUSCDlt7Lnu4/og73mib7liLAgRkZtcGVnIOaXtuaJjeW7uuiuruWuieijheOAggoK5a6J6KOF5pa55byP77yaCuWPjOWHuyAuY2N4IOaWh+S7tu+8jOW5tuS9v+eUqCBDcmVhdGl2ZSBDbG91ZCBEZXNrdG9wIOWujOaIkOWuieijheOAggrlpoLmnpzlj4zlh7vmsqHmnInlj43lupTvvIzlj6/ku6Xkvb/nlKggQWRvYmUgVW5pZmllZFBsdWdpbkluc3RhbGxlckFnZW50IOaJi+WKqOWuieijheOAggoK5L2/55So6K+05piO77yaCuaJk+W8gCBPSy1SZWNvcmQtVXNlci1HdWlkZS5odG1sIOafpeeci+WbvuaWh+ivtOaYjuOAggo="
-$readme = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($readmeBase64))
-[System.IO.File]::WriteAllText((Join-Path $packageDir "README.txt"), $readme, [System.Text.UTF8Encoding]::new($false))
-
-if (Test-Path -LiteralPath $zipPath) {
-    Remove-Item -LiteralPath $zipPath -Force
-}
-Compress-Archive -Path $packageDir -DestinationPath $zipPath -Force
-
-$zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
-Set-Content -LiteralPath "$zipPath.sha256" -Value "$zipHash  $(Split-Path -Leaf $zipPath)" -Encoding ASCII
-
-Remove-Item -LiteralPath $packageDir -Recurse -Force
-Write-Host "User package created: $zipPath"

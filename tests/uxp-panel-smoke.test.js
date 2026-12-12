@@ -280,6 +280,7 @@ async function run() {
     writeStep: 0,
     scanRecordings: 0,
     scanSequence: 0,
+    scanSteps: 0,
     inspections: [],
     recordingScans: [],
     sequenceScans: [],
@@ -422,6 +423,7 @@ async function run() {
     constants: {
       DocumentMode: { RGB: "RGB" },
       ColorProfileType: { NONE: "none" },
+      BitsPerChannelType: { ONE: "one", EIGHT: "eight", SIXTEEN: "sixteen", THIRTYTWO: "thirtytwo" },
     },
     action: {
       async addNotificationListener(events, listener) {
@@ -509,6 +511,7 @@ async function run() {
       activeDocument: {
         id: 1,
         mode: "RGB",
+        bitsPerChannel: "eight",
         colorProfileType: "working",
         path: path.join(repoRoot, "tests", "out", "mock.psd"),
         activeHistoryState: {
@@ -596,6 +599,7 @@ async function run() {
       if (sequenceScanFailure) throw sequenceScanFailure;
       return {
         schema: contract.scan.sequenceSchema,
+        exportsDir: path.join(path.basename(request.framesDir) === "frames" ? path.dirname(request.framesDir) : request.framesDir, "exports"),
         frameCount: 0,
         firstFramePath: "",
         lastFramePath: "",
@@ -625,7 +629,7 @@ async function run() {
       const exportsRoot = path.join(recordingRoot, "exports");
       const targetDurationSeconds = Number(request.targetDurationSeconds) || 10;
       const outputFps = Number(request.outputFps) || 30;
-      const exportedFrameCount = Math.max(1, Math.min(writeFrameCount, Math.floor(targetDurationSeconds * outputFps)));
+      const exportedFrameCount = Math.max(1, Math.min(writeFrameCount, Math.round(targetDurationSeconds * outputFps)));
       const result = {
         schema: contract.export.schema,
         sourceType: "timeline",
@@ -724,6 +728,7 @@ async function run() {
     if (request === "./domain/settings-model") {
       return require(path.join(repoRoot, "uxp", "domain", "settings-model.js"));
     }
+    if (request === "./services/canvas-capture") return require("../uxp/services/canvas-capture");
     if (request === "./services/capture-failure-log") {
       return require(path.join(repoRoot, "uxp", "services", "capture-failure-log.js"));
     }
@@ -745,12 +750,18 @@ async function run() {
           assert.strictEqual(result.schema, "ok-record.project-inspection.v1");
           return result;
         },
+        scanSteps(payload) {
+          addonCalls.scanSteps += 1;
+          if (sequenceScanFailure) throw sequenceScanFailure;
+          return { schema: contract.scan.stepSchema, frameCount: 0 };
+        },
         scanSequence(payload) {
           const result = addonMock.scan_sequence(payload);
           assert.strictEqual(result.schema, "ok-record.sequence-scan-result.v1");
           return result;
         },
-        clearRecording(payload) {
+        clearRecording(payload, validateTarget) {
+          validateTarget();
           const result = addonMock.clear_recording(payload);
           assert.strictEqual(result.schema, "ok-record.clear-recording-result.v1");
           return result;
@@ -851,7 +862,6 @@ async function run() {
     await flushMicrotasks();
   }
   await flushMicrotasks();
-
   const panel = document.querySelector(".ok-record-panel");
   assert(panel, "auto panel bootstrap must render the root panel");
   const recordingButton = document.querySelector(".ok-record-record-status-button");
@@ -906,7 +916,7 @@ async function run() {
       "native preset choices must have explicit option values");
   }
   assert(addonCalls.scanRecordings >= 1, "panel show must scan recording sessions through native");
-  assert(addonCalls.scanSequence >= 1, "panel show must scan the step-image sequence through native");
+  assert(addonCalls.scanSteps >= 1 && addonCalls.scanSequence === 0, "panel restore must count steps without inspecting image data");
   assert.strictEqual(openPathCalls.length, 1, "only the panel flyout documentation action should open documentation");
   assert.strictEqual(fetchCalls.length, 1, "panel show must fetch the static update manifest once");
   assert.strictEqual(fetchCalls[0], "https://xbadbrushx.github.io/OK-Record/update.json", "panel update check must read the GitHub Pages update manifest");
@@ -947,6 +957,19 @@ async function run() {
   assert.strictEqual(openExternalCalls.length, 3, "netdisk update dialog button must open one external URL");
   assert.strictEqual(openExternalCalls[2].url, "https://pan.example.com/ok-record", "netdisk update dialog button must open the configured netdisk URL");
 
+  const subscriptionGate = deferred();
+  const subscribe = photoshopMock.action.addNotificationListener;
+  const listenersBefore = actionListeners.length;
+  photoshopMock.action.addNotificationListener = async (...args) => {
+    await subscriptionGate.promise;
+    return subscribe(...args);
+  };
+  const joinedStarts = [sandbox.ensureDocumentChangeListener(), sandbox.ensureDocumentChangeListener()];
+  subscriptionGate.resolve();
+  await Promise.all(joinedStarts);
+  photoshopMock.action.addNotificationListener = subscribe;
+  assert.strictEqual(actionListeners.length, listenersBefore + 1, "timer and recording must share a pending subscription");
+
   const numberInputs = document.querySelectorAll(".ok-record-number-input");
   assert(numberInputs.length >= 4, "panel must render recording scheduler numeric inputs");
   for (const input of numberInputs) {
@@ -985,7 +1008,7 @@ async function run() {
   paintingTimerButton.dispatchEvent(new MockEvent("click"));
   await waitForCondition(() => paintingTimerButton.getAttribute("aria-pressed") === "true", "a plain click after ending must start a new session");
   assert.strictEqual(paintingTimerButton.textContent, "00:00:00", "a new session must start from zero");
-  sandbox.resetPaintingTimer({ announce: false });
+  sandbox.resetPaintingTimer();
   numberInputs[0].value = "0";
   numberInputs[0].dispatchEvent(new MockEvent("change"));
   assert.strictEqual(numberInputs[0].value, "1", "zero sampling interval must clamp back to the 1 second minimum");
@@ -1138,12 +1161,19 @@ async function run() {
   assert.strictEqual(manualStepButton.textContent, "正在采样…", "overlap rejection must leave the first save active");
   stepWriteGate.resolve();
   await pendingStep;
+  assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "",
+    "a successful step retry must dismiss its stale failure");
   stepWriteGate = null;
   assert.strictEqual(recordingButton.textContent, "暂停录制 1 帧", "completed step must preserve paused state");
   assertStatusIndicator(manualStepButton, "success");
   sandbox.setRecorderState({ state: "Idle" });
   sandbox.updateControlState();
 
+  const stepCountPoll = intervals.find(item => item.active && item.callback === sandbox.refreshStepCountIfChanged);
+  assert(stepCountPoll, "the visible panel must follow changes to the current step folder");
+  const previousStepScans = addonCalls.scanSteps;
+  stepCountPoll.callback();
+  assert.strictEqual(addonCalls.scanSteps, previousStepScans, "an unchanged folder must not be rescanned");
   const documentBeforeStepSwitch = photoshopMock.app.activeDocument;
   const stepWritesBeforeSwitch = addonCalls.writeStep;
   const switchedBeforeModal = sandbox.captureNow();
@@ -1151,6 +1181,12 @@ async function run() {
   openDocumentIds.add(2);
   await assert.rejects(switchedBeforeModal, /文档/);
   assert.strictEqual(addonCalls.writeStep, stepWritesBeforeSwitch, "switching documents before modal entry must not write a step");
+  stepCountPoll.callback();
+  await flushMicrotasks();
+  assert.strictEqual(manualStepButton.textContent, "手动采样", "a new PSD must not show the previous step count");
+  assert.strictEqual(addonCalls.scanSteps, previousStepScans + 1);
+  stepCountPoll.callback();
+  assert.strictEqual(addonCalls.scanSteps, previousStepScans + 1, "even empty folders must not be polled on disk");
   photoshopMock.app.activeDocument = documentBeforeStepSwitch;
 
   switchDocumentDuringPixelRead = () => {
@@ -1330,6 +1366,15 @@ async function run() {
   await waitForCondition(() => exportButton.disabled === false, "export button must re-enable after recording pauses");
   const holdBeforeFractionalEdit = numberInputs[4].value;
   assert.strictEqual(holdBeforeFractionalEdit, "2", "new recording frames must refresh the derived hold time");
+  const holdField = numberInputs[4];
+  const complaintsBeforeHold = alertMessages.length;
+  holdField.dispatchEvent(new MockEvent("focus"));
+  holdField.value = "0.1";
+  for (const event of ["input", "change", "blur"]) holdField.dispatchEvent(new MockEvent(event));
+  assert.strictEqual(holdField.value, "2", "invalid 0.5-second video must restore the true hold time");
+  assert.strictEqual(sandbox.readExportDurationSecondsFromPanel(), 10);
+  assert.strictEqual(alertMessages.length, complaintsBeforeHold + 1);
+  assert(alertMessages[complaintsBeforeHold].includes("时长"));
   const durationBeforeFractionalEdit = sandbox.readExportDurationSecondsFromPanel();
   for (const draft of ["2.", "2.5"]) {
     numberInputs[4].value = draft;
@@ -1519,6 +1564,7 @@ async function run() {
   assert.strictEqual(exportButton.disabled, true, "stale external source must not silently export the current recording");
   assert.strictEqual(useCurrentTimelineButton.parentNode.style.display, "", "stale source must keep the explicit return action available");
   assert(document.querySelector(".ok-record-export-notice-body").textContent.includes("保存的导出源没有可导出的完整帧"));
+  assert.throws(sandbox.getExportFolderPath, /无法使用/, "a stale external source has no local output fallback");
   sandbox.useCurrentRecordingTimeline();
   assert.strictEqual(useCurrentTimelineButton.parentNode.style.display, "none");
   assert.strictEqual(exportButton.disabled, false, "explicit return must restore export from the current recording");
@@ -1527,8 +1573,17 @@ async function run() {
   // An unsupported host response must be rejected before getData, not after
   // handing CMYK/HDR data to the native writer. Verify disposal on both paths.
   const originalGetPixels = photoshopMock.imaging.getPixels;
-  const profileDocument = { id: 37, mode: "RGB", colorProfileType: "working" };
+  const profileDocument = { id: 37, mode: "RGB", bitsPerChannel: "eight", colorProfileType: "working", width: 256, height: 192 };
   photoshopMock.app.documents.push(profileDocument);
+  const canvasCapture = require("../uxp/services/canvas-capture");
+  const targetFor = (width, height, targetWidth = 3840) =>
+    canvasCapture.createFrameCapturePixelOptions({ documentID: 37, targetWidth }, { width, height }).targetSize;
+  assert.strictEqual(targetFor(2000, 3000), undefined);
+  assert.strictEqual(targetFor(3000, 2000), undefined);
+  assert.strictEqual(targetFor(4000, 6000).height, 3840);
+  assert.strictEqual(targetFor(6000, 4000).width, 3840);
+  assert.strictEqual(targetFor(4000, 6000, 0), undefined);
+
   for (const imageSpec of [
     { colorSpace: { code: "1000", number: 1000 }, pixelFormat: { code: "1000", number: 1000 }, components: 0, componentSize: 8 },
     { colorSpace: "CMYK", pixelFormat: "CMYK", components: 4, componentSize: 8 },
@@ -1537,16 +1592,20 @@ async function run() {
     { colorSpace: "RGB", pixelFormat: "RGB", components: 3, componentSize: 8 },
     { colorSpace: "RGB", pixelFormat: "RGBA", components: 4, componentSize: 8 },
     { colorSpace: "RGB", pixelFormat: "RGBA", components: 4, componentSize: 16 },
+    { colorSpace: "RGB", pixelFormat: "RGBA", components: 4, componentSize: 16, manualStep: true },
+    { colorSpace: "RGB", pixelFormat: "RGB", components: 3, componentSize: 32, manualStep: true },
   ]) {
     let dataRead = false;
     let disposed = false;
-    const valid = imageSpec.colorSpace === "RGB" && [8, 16].includes(imageSpec.componentSize) &&
+    const source8 = new Uint8Array(4 * imageSpec.components);
+    const manualStep = Boolean(imageSpec.manualStep);
+    const valid = imageSpec.colorSpace === "RGB" && (imageSpec.componentSize === 8 || (manualStep && imageSpec.componentSize === 16)) &&
       (imageSpec.pixelFormat === "RGB" || imageSpec.components === 4);
     photoshopMock.imaging.getPixels = async (options) => {
       assert.strictEqual(options.documentID, 37, "snapshot conversion must retain the locked source id");
       assert.strictEqual(options.colorSpace, "RGB");
       assert.strictEqual(options.componentSize, -1);
-      if (valid) {
+      if (!manualStep) {
         assert.strictEqual(options.targetSize.width, 128, "recording retains the requested scaling");
       } else {
         assert.strictEqual(options.targetSize, undefined, "full-size manual sampling remains unscaled");
@@ -1556,12 +1615,12 @@ async function run() {
         async getData(options) {
           dataRead = true;
           assert.strictEqual(options.fullRange, false, "16-bit normalization must use the documented 0..32768 range");
-          return imageSpec.componentSize === 16 ? new Uint16Array(4 * imageSpec.components).fill(16384) : new Uint8Array(4 * imageSpec.components);
+          return imageSpec.componentSize === 16 ? new Uint16Array(4 * imageSpec.components).fill(16384) : source8;
         },
-        dispose() { disposed = true; },
+        dispose() { disposed = true; source8.fill(200); },
       } };
     };
-    const capture = sandbox.captureCompositeForFrameRead({}, { documentID: 37, documentPath: "saved.psd", targetWidth: valid ? 128 : 0 });
+    const capture = canvasCapture.captureCompositeForFrameRead(photoshopMock, {}, { documentID: 37, documentPath: "saved.psd", targetWidth: manualStep ? 0 : 128, manualStep });
     if (valid) {
       const result = await capture;
       assert.strictEqual(result.metadata.colorProfile, "test-profile", "preserve the profile reported by Photoshop");
@@ -1569,11 +1628,13 @@ async function run() {
       assert.strictEqual(result.metadata.byteLength, 4 * imageSpec.components);
       assert.strictEqual(result.metadata.componentSize, 8, "native writer always receives 8-bit pixels");
       if (imageSpec.componentSize === 16) {
-        assert.strictEqual(result.pixelData[3], 128, "alpha must be quantized along with color, not removed");
+        assert.strictEqual(new Uint8Array(result.arrayBuffer)[3], 128, "alpha must be quantized along with color, not removed");
+      } else {
+        assert.strictEqual(new Uint8Array(result.arrayBuffer)[0], 0, "8-bit snapshots must own their bytes before host disposal");
       }
       assert(dataRead, "valid RGB/RGBA data must be read");
     } else {
-      await assert.rejects(capture, /8\/16 位 RGB/);
+      await assert.rejects(capture, manualStep ? /8\/16 位 RGB/ : /8 位 RGB/);
       assert.strictEqual(dataRead, false, "invalid image data must not reach the potentially unsafe getData call");
     }
     assert(disposed, "all image data handles must be disposed, including rejected formats");
@@ -1591,7 +1652,7 @@ async function run() {
       response.imageData.colorProfile = returnedProfile;
       return response;
     };
-    const capture = sandbox.captureCompositeForFrameRead({}, { documentID: 37, documentPath: "saved.psd" });
+    const capture = canvasCapture.captureCompositeForFrameRead(photoshopMock, {}, { documentID: 37, documentPath: "saved.psd" });
     if (returnedProfile === "sRGB IEC61966-2.1") {
       const result = await capture;
       assert.strictEqual(result.metadata.sourceDocumentPath, "", "a converted read uses Photoshop's target profile");
@@ -1610,14 +1671,16 @@ async function run() {
       return { imageData: { colorSpace: "RGB", colorProfile: "sRGB", pixelFormat: "RGB", components: 3, componentSize: 8,
         async getData() { throw failure; }, dispose() { disposed = true; } } };
     };
-    await assert.rejects(sandbox.captureCompositeForFrameRead({}, { documentID: 37 }), (error) =>
+    await assert.rejects(canvasCapture.captureCompositeForFrameRead(photoshopMock, {}, { documentID: 37 }), (error) =>
       error === failure && error.okRecordCaptureStage === stage && error.number === 1000);
     assert.strictEqual(disposed, stage === "getData");
   }
   photoshopMock.imaging.getPixels = originalGetPixels;
-  const source16 = new Uint16Array([0, 128, 8192, 16384, 32767, 32768, 65535]);
-  assert.deepStrictEqual(Array.from(sandbox.normalizeFrameCapturePixels(source16, 16)), [0, 1, 64, 128, 255, 255, 255]);
-  assert.strictEqual(source16[3], 16384, "normalization must not rewrite the source buffer");
+  const source16 = Uint16Array.from({ length: 65536 }, (_, value) => value);
+  const stepPixels = canvasCapture.quantizeStepPixels(source16);
+  assert(stepPixels.every((pixel, value) => pixel === Math.min(255, Math.round(value * 255 / 32768))),
+    "manual steps must retain the original rounding and clamping for every 16-bit value");
+  assert(source16.every((pixel, value) => pixel === value), "quantization must not rewrite the source buffer");
 
   // Exercise the scheduled owner, not just the read helper: fatal reads and
   // disk failures must stop, preserve the original error, and persist a report.
@@ -1645,14 +1708,172 @@ async function run() {
     writeFrameFailure = null;
     photoshopMock.imaging.getPixels = originalGetPixels;
   }
-  const source8 = new Uint8Array([0, 127, 255]);
+
+  async function expectDepthRejection(action) {
+    const beforeAlerts = alertMessages.length;
+    const beforeReads = pixelSourceDocumentIds.length;
+    const beforeWrites = writeFrameCount;
+    await assert.rejects(action(), /8 位\/通道/);
+    assert.strictEqual(pixelSourceDocumentIds.length, beforeReads, "unsupported recording depth must be rejected before getPixels");
+    assert.strictEqual(writeFrameCount, beforeWrites, "unsupported depth cannot commit a frame");
+    assert.strictEqual(alertMessages.length, beforeAlerts + 1);
+    assert(alertMessages[beforeAlerts].includes("8 位/通道"));
+    assert(document.querySelector(".ok-record-export-notice-body").textContent.includes("8 位/通道"));
+  }
+  for (const bitsPerChannel of ["one", "sixteen", "thirtytwo", undefined]) {
+    photoshopMock.app.activeDocument = { ...recordingDocument, bitsPerChannel };
+    await expectDepthRejection(sandbox.startRecording);
+  }
+  photoshopMock.app.activeDocument = { ...recordingDocument, bitsPerChannel: "sixteen" };
+  const stepsBefore16 = addonCalls.writeStep;
+  photoshopMock.imaging.getPixels = async (options) => {
+    const response = await originalGetPixels(options);
+    response.imageData.componentSize = 16;
+    response.imageData.getData = async () => new Uint16Array(16).fill(16384);
+    return response;
+  };
+  await sandbox.captureNow();
+  assert.strictEqual(addonCalls.writeStep, stepsBefore16 + 1, "16-bit documents still support manual PNG steps");
+  assert.strictEqual(photoshopMock.app.activeDocument.bitsPerChannel, "sixteen");
+  assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "开始录制失败",
+    "taking a manual step must not dismiss an unrelated recording failure");
+  photoshopMock.imaging.getPixels = originalGetPixels;
+  photoshopMock.app.activeDocument = recordingDocument;
+  await sandbox.startRecording();
+  assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "",
+    "successful recording must dismiss the previous start failure");
+  await sandbox.pauseRecording();
+  photoshopMock.app.activeDocument = { ...recordingDocument, bitsPerChannel: "sixteen" };
+  await expectDepthRejection(sandbox.resumeRecording);
+  assert(sandbox.isRecordingPaused(), "refusing a new depth must keep the paused timeline available");
+  photoshopMock.app.activeDocument = recordingDocument;
+  await sandbox.resumeRecording();
+  assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "",
+    "successful resume must dismiss the previous resume failure");
+  photoshopMock.app.activeDocument = { ...recordingDocument, bitsPerChannel: "sixteen" };
+  await expectDepthRejection(() => sandbox.runScheduledCapture("定时采样", { force: true }));
+  assert.strictEqual(sandbox.isRecordingActiveOrPendingPause(), false);
+  assert.strictEqual(captureFailureRecords[captureFailureRecords.length - 1].stage, "document-depth");
+  photoshopMock.app.activeDocument = recordingDocument;
+
+  photoshopMock.app.activeDocument = { ...recordingDocument, bitsPerChannel: "thirtytwo" };
+  const beforeHdrStep = pixelSourceDocumentIds.length;
+  await assert.rejects(sandbox.captureNow(), /手动采样仅支持 8 位或 16 位/);
+  assert.strictEqual(pixelSourceDocumentIds.length, beforeHdrStep, "skip HDR pixels before manual sampling");
+  photoshopMock.app.activeDocument = recordingDocument;
+
+  // A busy first read can be paused before frame 1. No session exists yet.
+  await sandbox.stopRecording();
+  sandbox.setRecorderState({ activeSession: null, frameCount: 0, frameOutputDir: "", frameOutputDocumentKey: "" });
+  const startCount = writeFrameCount;
+  hostModalFailureCount = 1;
+  await sandbox.startRecording();
+  await sandbox.pauseRecording();
+  assert(sandbox.isRecordingPaused());
+  assert.strictEqual(writeFrameCount, startCount);
+  await sandbox.resumeRecording();
+  assert.strictEqual(writeFrameCount, startCount + 1, "resume must retry the deferred first capture");
+  const otherDoc = { ...recordingDocument, id: 241, path: path.join(repoRoot, "tests", "out", "new-document.psd") };
+  openDocumentIds.add(otherDoc.id);
+  const activePoll = () => intervals.filter(interval => interval.active && interval.delay === 1000).pop().callback();
+  const clearCount = addonCalls.clearRecording;
+  const noticesBeforeSwitch = confirmMessages.length;
+  photoshopMock.imaging.getPixels = async () => {
+    photoshopMock.app.activeDocument = otherDoc;
+    activePoll();
+    throw new Error("interrupted read during switch");
+  };
+  await sandbox.runScheduledCapture("test", { force: true });
+  assert.strictEqual(sandbox.isRecorderBusy(), false, "read failure must settle while the document is away");
+  assert(document.querySelector(".ok-record-danger-button").disabled);
+  entrypoints.panels.okRecordPanel.invokeMenu("clearRecordingTimeline");
+  await flushMicrotasks();
+  assert.strictEqual(confirmMessages.length, noticesBeforeSwitch);
+  assert.strictEqual(addonCalls.clearRecording, clearCount, "neither document can be cleared while away");
+  photoshopMock.imaging.getPixels = originalGetPixels;
+  photoshopMock.app.activeDocument = recordingDocument;
+  timers.length = 0;
+  activePoll();
+  assert(timers.some(timer => timer.mockDelay === 1000), "return must restart a full interval");
+  await sandbox.pauseRecording();
+  const scansAtPause = addonCalls.scanRecordings;
+  entrypoints.panels.okRecordPanel.hide();
+  entrypoints.panels.okRecordPanel.show();
+  await flushMicrotasks();
+  assert(sandbox.isRecordingPaused(), "showing the panel cannot cancel a manual pause");
+  assert.strictEqual(addonCalls.scanRecordings, scansAtPause);
+  const sameNamePsb = { ...recordingDocument, id: 242, path: recordingDocument.path.replace(/\.psd$/i, ".psb") };
+  openDocumentIds.add(sameNamePsb.id);
+  photoshopMock.app.activeDocument = sameNamePsb;
+  sandbox.confirm = () => false;
+  const picksBeforeCollision = folderPickerCalls;
+  await sandbox.resumeRecording();
+  assert.strictEqual(folderPickerCalls, picksBeforeCollision + 1, "declining a joint timeline opens the separate folder picker");
+  assert(sandbox.isRecordingPaused(), "cancelling both choices must preserve the original pause");
+  sandbox.confirm = confirmMock;
+  timers.length = 0;
+  await sandbox.resumeRecording();
+  assert(confirmMessages.at(-1).includes("同名 PSD 和 PSB"));
+  assert.strictEqual(writeFrameCount, startCount + 1, "a normal resume waits a full interval");
+  await sandbox.runScheduledCapture("test", { force: true });
+  assert.strictEqual(writeFrameCount, startCount + 2);
+  assert.strictEqual(pixelSourceDocumentIds.at(-1), sameNamePsb.id);
+  await sandbox.ensureIdleCaptureListener(1);
+  const originalRemove = photoshopMock.core.removeNotificationListener;
+  const cleanupGate = deferred();
+  photoshopMock.core.removeNotificationListener = () => cleanupGate.promise;
+  const clear = sandbox.clearRecordingTimeline();
+  await flushMicrotasks();
+  assert(sandbox.isRecorderBusy(), "clear must lock the timeline while the idle listener stops");
+  assert(confirmMessages.at(-1).includes("共用"));
+  assert(confirmMessages.at(-1).includes(sameNamePsb.path));
+  assert(confirmMessages.at(-1).includes(writeFrameOutputDirs.at(-1)));
+  photoshopMock.app.activeDocument = otherDoc;
+  cleanupGate.resolve();
+  await clear;
+  photoshopMock.core.removeNotificationListener = originalRemove;
+  assert.strictEqual(addonCalls.clearRecording, clearCount, "switching after confirmation must abort the clear");
+  photoshopMock.app.activeDocument = recordingDocument;
+  await sandbox.stopRecording();
+  const restoreGate = deferred();
+  const previousEntries = dataFolder.getEntries;
+  dataFolder.getEntries = () => restoreGate.promise;
+  entrypoints.panels.okRecordPanel.show();
+  const startAfterRestore = sandbox.startRecording();
+  photoshopMock.app.activeDocument = otherDoc;
+  restoreGate.resolve([]);
+  await assert.rejects(startAfterRestore, /文档已切换/);
+  assert.strictEqual(writeFrameCount, startCount + 2, "an async restore must not transfer Start to a different document");
+  photoshopMock.app.activeDocument = recordingDocument;
+  dataFolder.getEntries = previousEntries;
+  const readAttempts = pixelSourceDocumentIds.length;
+  scanOverride = { restored: true, activeSession: {
+    sessionId: "Timeline", frameCount: 2, firstMissingFrameIndex: 2, exportable: false, contiguousFrames: false,
+  } };
+  await assert.rejects(sandbox.restoreRecorderState(), /缺少第 2 帧/);
+  await assert.rejects(sandbox.startRecording(), /缺少第 2 帧/);
+  assert.strictEqual(pixelSourceDocumentIds.length, readAttempts, "a gap must block a new read, not just export");
+  assert(document.querySelector(".ok-record-export-status-button").disabled);
+  assert.strictEqual(addonCalls.clearRecording, clearCount);
+  scanOverride = null;
+  await sandbox.restoreRecorderState();
+  const tiedGroups = JSON.stringify([{ratio: "16:9", frameCount: 2}, {ratio: "9:16", frameCount: 2}]);
+  const answers = [false, false, true];
+  sandbox.confirm = message => { confirmMessages.push(message); return answers.shift(); };
+  const selection = sandbox.chooseExportAspectRatio(false, tiedGroups);
+  assert.strictEqual(selection.aspectRatioKey, "9:16");
+  assert(confirmMessages.at(-1).includes("9:16") && confirmMessages.at(-1).includes("排除其他比例的 2 帧"));
+  sandbox.confirm = () => false;
+  assert.strictEqual(sandbox.chooseExportAspectRatio(false, tiedGroups), null);
+  sandbox.confirm = confirmMock;
+  assert.strictEqual(sandbox.chooseExportAspectRatio(false, tiedGroups).aspectRatioMode, "pad");
+
   scanOverride = { recoveredTailFrameCount: 1, recoveryDirectory: "test/recovery/tail-1" };
   await sandbox.scanRecordingSessionsForOutputRoot("test");
   assert(document.querySelector(".ok-record-export-notice-body").textContent.includes("test/recovery/tail-1"), "recovery must visibly disclose preserved originals");
   scanOverride = { hasInvalidSessions: true, invalidSessions: [{ error: "middle frame damaged" }] };
   await assert.rejects(sandbox.scanRecordingSessionsForOutputRoot("test"), /middle frame damaged/);
   scanOverride = null;
-  assert.strictEqual(sandbox.normalizeFrameCapturePixels(source8, 8), source8, "8-bit snapshots must not incur an extra copy");
 
   entrypoints.panels.okRecordPanel.show();
   await flushMicrotasks();
@@ -1692,6 +1913,11 @@ async function run() {
   await flushMicrotasks();
   assert.strictEqual(addonCalls.scanRecordings + addonCalls.scanSequence, scansBeforeLiveExport, "showing an active export must not rescan or restore storage");
   assert(document.querySelector(".ok-record-export-progress-label").textContent.includes("42%"), "showing the panel must restore the active job view");
+  entrypoints.panels.okRecordPanel.invokeMenu("clearRecordingTimeline");
+  await flushMicrotasks();
+  assert.strictEqual(addonCalls.clearRecording, clearCount);
+  assert(sandbox.isRecorderBusy() && document.querySelector(".ok-record-record-status-button").disabled,
+    "a rejected menu clear must not re-enable recording during export");
   await assert.rejects(sandbox.exportSession(), /导出已在运行/, "duplicate export must not replace the active job");
   assert.strictEqual(document.querySelector(".ok-record-export-progress-track").getAttribute("aria-valuenow"), "42");
 
@@ -1723,13 +1949,13 @@ async function run() {
 
   // A successful step scan must not erase a failed recording restore at panel startup.
   const recordingScansBeforeRestore = addonCalls.scanRecordings;
-  const stepScansBeforeRestore = addonCalls.scanSequence;
+  const stepScansBeforeRestore = addonCalls.scanSteps;
   scanOverride = { hasInvalidSessions: true, invalidSessions: [{ error: "middle frame damaged at frame_000002" }] };
   entrypoints.panels.okRecordPanel.show();
   entrypoints.panels.okRecordPanel.show();
   await waitForCondition(() => addonCalls.scanRecordings > recordingScansBeforeRestore, "panel remount must check the recording timeline");
   await flushMicrotasks();
-  assert.strictEqual(addonCalls.scanSequence, stepScansBeforeRestore + 1, "overlapping panel show calls must share one step restore");
+  assert.strictEqual(addonCalls.scanSteps, stepScansBeforeRestore + 1, "overlapping panel show calls must share one step restore");
   assert.strictEqual(addonCalls.scanRecordings, recordingScansBeforeRestore + 1, "overlapping panel show calls must share one timeline restore");
   const restoredRecordingButton = document.querySelector(".ok-record-record-status-button");
   assert.strictEqual(restoredRecordingButton.textContent, "录制失败", "a later successful step restore must preserve the recording error state");
@@ -1737,6 +1963,14 @@ async function run() {
   assert.strictEqual(document.querySelector(".ok-record-export-notice-title").textContent, "录制时间线恢复失败");
   assert(document.querySelector(".ok-record-export-notice-body").value.includes("middle frame damaged at frame_000002"), "damaged timeline details must remain copyable after startup restore");
   scanOverride = null;
+
+  const pendingUpdate = deferred();
+  sandbox.fetch = () => pendingUpdate.promise;
+  const lateUpdate = sandbox.checkForUpdates();
+  pendingUpdate.resolve(await fetchMock("late"));
+  await lateUpdate;
+  assert(document.querySelector(".ok-record-export-notice-body").value.includes("middle frame damaged at frame_000002"),
+    "a late update cannot replace recovery details");
 
   sequenceScanFailure = new Error("step directory unreadable");
   const recordingScansBeforeStepFailure = addonCalls.scanRecordings;
@@ -1835,13 +2069,113 @@ async function run() {
   });
   sandbox.updateControlState();
 
+  // The timer runs independently of recording depth and keeps one writer.
+  const timerWrites = [];
+  let timerWriteGate = null;
+  let timerWriteError = null;
+  const staleTimerRead = deferred();
+  const timerFile = {
+    isFile: true,
+    name: contract.activityTimer.stateFilename,
+    read() { return staleTimerRead.promise; },
+    async write(content) {
+      if (timerWriteError) throw timerWriteError;
+      timerWrites.push(JSON.parse(content).state);
+      if (timerWriteGate) await timerWriteGate.promise;
+    },
+  };
+  dataFolder.getEntries = async () => [timerFile];
+  photoshopMock.app.activeDocument = { ...recordingDocument, bitsPerChannel: "sixteen" };
+  const timerRestore = sandbox.restorePaintingTimerState();
+  await flushMicrotasks();
+  await sandbox.startPaintingTimer();
+  await waitForCondition(() => timerWrites.length === 1, "arming must persist the waiting state immediately");
+  staleTimerRead.resolve(JSON.stringify({ schema: contract.activityTimer.schema, state: initialTimerState }));
+  assert.strictEqual(await timerRestore, null, "a delayed restore must not overwrite a user's new timer");
+  const timerTick = intervals.find(entry => entry.active && entry.delay === 1000 && entry.callback !== sandbox.refreshStepCountIfChanged);
+  assert(timerTick);
+  const notify = documentChangeListener.listener;
+  for (const color of ["foregroundColor", "backgroundColor"]) {
+    notify("set", { _target: [{ _ref: "color", _property: color }] });
+    notify("set", { _target: [{ _ref: "property", _property: color }, { _ref: "application" }] });
+  }
+  notify("open", {});
+  photoshopMock.app.activeDocument = { ...recordingDocument, id: 82 };
+  timerTick.callback();
+  notify("close", {});
+  photoshopMock.app.activeDocument = { ...recordingDocument, bitsPerChannel: "sixteen" };
+  timerTick.callback();
+  photoshopMock.app.activeDocument.activeHistoryState = null;
+  timerTick.callback();
+  photoshopMock.app.activeDocument.activeHistoryState = recordingDocument.activeHistoryState;
+  timerTick.callback();
+  await flushMicrotasks();
+  assert.strictEqual(timerWrites.length, 1, "color picks and document switches must not start painting");
+  const timersBeforeStrokes = timers.length;
+  for (let count = 0; count < 100; count++) notify("paint", {});
+  await flushMicrotasks();
+  assert.strictEqual(timerWrites.length, 1, "per-stroke writes must wait for the next tick");
+  assert.strictEqual(timers.length, timersBeforeStrokes + 1, "a burst must arm just one idle timeout");
+  const idleWakeup = timers[timers.length - 1];
+  idleWakeup();
+  assert.strictEqual(timers.length, timersBeforeStrokes + 2, "an early idle callback must keep the new deadline");
+  timerTick.callback();
+  await waitForCondition(() => timerWrites.length === 2, "a burst must produce one snapshot");
+  assert.strictEqual(timerWrites[1].eventCount, 100);
+  assert(timerWrites[1].active);
+  timerTick.callback();
+  await flushMicrotasks();
+  assert.strictEqual(timerWrites.length, 2, "unchanged ticks must not write");
+  timerWriteGate = deferred();
+  photoshopMock.app.activeDocument.activeHistoryState = { id: 2, name: "stroke" };
+  timerTick.callback();
+  await waitForCondition(() => timerWrites.length === 3, "history-only changes still count");
+  assert.strictEqual(timerWrites[2].eventCount, 101);
+  for (let count = 0; count < 10; count++) {
+    notify("draw", {});
+    timerTick.callback();
+  }
+  sandbox.stopPaintingTimer();
+  await flushMicrotasks();
+  assert.strictEqual(timerWrites.length, 3, "a slow write must never overlap a second write");
+  timerWriteGate.resolve();
+  timerWriteGate = null;
+  await flushMicrotasks();
+  assert.strictEqual(timerWrites.length, 4, "only the most recent pending snapshot must be written");
+  assert.strictEqual(timerWrites[3].eventCount, 111);
+  assert.strictEqual(timerWrites[3].enabled, false, "pause must include every event before it");
+  await sandbox.startPaintingTimer();
+  await waitForCondition(() => timerWrites.length === 5, "restart must persist immediately");
+  timerWriteError = new Error("timer data unavailable");
+  sandbox.queuePersistPaintingTimerState();
+  await flushMicrotasks();
+  assert(document.querySelector(".ok-record-export-notice-body").textContent.includes("timer data unavailable"));
+  sandbox.showExportNotice("Test", ["other details"]);
+  sandbox.queuePersistPaintingTimerState();
+  await flushMicrotasks();
+  assert.strictEqual(document.querySelector(".ok-record-export-notice-body").textContent, "other details",
+    "repeated storage errors must not replace subsequent notices on every tick");
+  timerWriteError = null;
+
   exportCompletionGate = deferred();
   timers.length = 0;
   const cancelledExport = sandbox.exportSession();
   await runNextTimer("disposable export must wait for panel paint");
   await waitForCondition(() => addonCalls.exportSession + addonCalls.exportSequence === exportCallsBeforeLiveExport + 2, "disposable export must reach native");
   const progressReadsBeforeDisposal = addonCalls.exportProgress;
-  await entrypoints.panels.okRecordPanel.destroy();
+  timerWriteGate = deferred();
+  notify("paint", {});
+  let disposed = false;
+  const disposal = entrypoints.panels.okRecordPanel.destroy().then(() => { disposed = true; });
+  await waitForCondition(() => timerWrites.length === 6, "disposal must flush the final stroke before the next tick");
+  assert.strictEqual(timerWrites[5].eventCount, 112);
+  await flushMicrotasks();
+  assert.strictEqual(disposed, false, "disposal must await the timer writer");
+  timerWriteGate.resolve();
+  await disposal;
+  notify("paint", {});
+  await flushMicrotasks();
+  assert.strictEqual(timerWrites.length, 6, "late notifications must not change the final timer snapshot");
   await cancelledExport;
   assert.strictEqual(addonCalls.cancelExport, 1, "disposal must request native cancellation");
   assert.strictEqual(exportPoll.active, false);

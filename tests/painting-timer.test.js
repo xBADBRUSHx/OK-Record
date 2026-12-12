@@ -63,6 +63,15 @@ assert.strictEqual(
 );
 assert.strictEqual(idleStopped.lastStopReason, timer.IDLE_STOP_REASON);
 
+const lateStrokeAt = activity.idleDeadlineAtMs + 60000;
+const lateStroke = timer.recordPaintingActivityState(activity, lateStrokeAt, "paint");
+assert.strictEqual(lateStroke.accumulatedSeconds, idleStopped.accumulatedSeconds,
+  "a delayed idle callback must not count the gap before the next stroke");
+assert.strictEqual(lateStroke.activeStartedAtMs, lateStrokeAt);
+assert.strictEqual(lateStroke.eventCount, 2);
+assert.strictEqual(timer.getElapsedSeconds(lateStroke, lateStrokeAt + 500), idleStopped.accumulatedSeconds + 0.5);
+assert.strictEqual(timer.createPersistedPaintingTimerState(lateStroke).state.accumulatedSeconds, idleStopped.accumulatedSeconds);
+
 const restoredActive = timer.settleRestoredState(activity, activity.idleDeadlineAtMs - 1000);
 assert.strictEqual(restoredActive.active, true);
 assert.strictEqual(restoredActive.lastStopReason, "");

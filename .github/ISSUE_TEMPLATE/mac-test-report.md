@@ -13,7 +13,7 @@ assignees: ""
 - Photoshop version:
 - UXP Developer Tool version:
 - UXP Hybrid SDK version/source:
-- FFmpeg source and `ffmpeg -version`:
+- FFmpeg version and distribution (omit local paths):
 
 ## What You Ran
 
@@ -30,12 +30,12 @@ bash packaging/build-release-mac.sh --hybrid-sdk "$UXP_HYBRID_SDK" --release-pac
 - Recording result:
 - Export result:
 
-## Attachments
+## Optional local diagnostics
 
-Attach the diagnostics archive from:
+Generate a local summary with Node.js on macOS using the following command.
 
 ```bash
 bash tools/collect-mac-diagnostics.sh --verify-log mac-verify.log --package-log mac-package.log --output-root "/path/to/output/root"
 ```
 
-Do not attach PSD/PSB documents, private artwork, capture frames, full exports, Adobe SDK files, or generated `.uxpaddon` binaries unless a maintainer explicitly requests them.
+Open `report.json` in the archive and share only relevant versions, error counts and flags. Review all text before posting. Keep the archive, original logs, personal paths, artwork, frames, exports, SDKs and binaries private.

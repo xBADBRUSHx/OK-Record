@@ -10,26 +10,7 @@ $testSource = Join-Path $repoRoot "tests\native-export-cancel.test.cpp"
 $fakePath = Join-Path $fakeDir "ffmpeg.exe"
 $exePath = Join-Path $testDir "native-export-cancel.test.exe"
 
-function Resolve-VcVars {
-    if (Get-Command cl.exe -ErrorAction SilentlyContinue) { return $null }
-    $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path -LiteralPath $vswhere) {
-        $installPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        if ($installPath) {
-            $vcvars = Join-Path $installPath "VC\Auxiliary\Build\vcvars64.bat"
-            if (Test-Path -LiteralPath $vcvars) { return $vcvars }
-        }
-    }
-    throw "MSVC cl.exe was not found. Install Visual Studio Build Tools with the C++ workload."
-}
-
-function Quote-CmdArg {
-    param([string]$Value)
-    $escaped = $Value.Replace('"', '\"')
-    $trailingBackslashes = [regex]::Match($escaped, "\\+$").Value.Length
-    if ($trailingBackslashes -gt 0) { $escaped += ("\" * $trailingBackslashes) }
-    return '"' + $escaped + '"'
-}
+. (Join-Path $PSScriptRoot "windows-native-env.ps1")
 
 New-Item -ItemType Directory -Path $fakeDir, $testDir -Force | Out-Null
 $vcvars = Resolve-VcVars

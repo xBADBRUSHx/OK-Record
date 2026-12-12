@@ -55,6 +55,7 @@ struct FrameWriteRequest {
     std::string colorSpace;
     std::string colorProfile;
     std::string sourceDocumentPath;
+    std::string documentExtension;
     std::string boundsJson;
     std::string frameStorageFormat;
     std::string frameExtension;
@@ -66,25 +67,6 @@ struct FrameWriteRequest {
     uint32_t jpegQuality = 80;
     uint64_t byteLength = 0;
     bool hasAlpha = false;
-};
-
-struct ExportRequest {
-    std::string outputDir;
-    std::string sessionId;
-    std::string aspectRatioMode = "strict";
-    double targetDurationSeconds = 10.0;
-    uint32_t outputFps = 30;
-    uint32_t maxWidth = 1920;
-    uint32_t crf = 18;
-};
-
-struct SequenceExportRequest {
-    std::string framesDir;
-    std::string aspectRatioMode = "strict";
-    double targetDurationSeconds = 10.0;
-    uint32_t outputFps = 30;
-    uint32_t maxWidth = 1920;
-    uint32_t crf = 18;
 };
 
 bool IsEightBitRgbSource(const std::string& pixelFormat, uint32_t components, uint32_t componentSize) {
@@ -272,6 +254,10 @@ FrameWriteRequest ReadFrameWriteRequest(addon_env env, addon_value metadataValue
     request.pixelFormat = GetStringProperty(env, metadataValue, "pixelFormat");
     request.colorSpace = GetStringProperty(env, metadataValue, "colorSpace");
     request.colorProfile = GetStringProperty(env, metadataValue, "colorProfile");
+    request.documentExtension = GetOptionalStringProperty(env, metadataValue, "documentExtension", "");
+    if (!request.documentExtension.empty() && request.documentExtension != ".psd" && request.documentExtension != ".psb") {
+        throw std::runtime_error("Invalid recording document extension");
+    }
     request.sourceDocumentPath = GetOptionalStringProperty(env, metadataValue, "sourceDocumentPath", "");
     request.boundsJson = GetStringProperty(env, metadataValue, "boundsJson");
     request.frameStorageFormat = GetStringProperty(env, metadataValue, "frameStorageFormat");
@@ -302,6 +288,9 @@ FrameWriteRequest ReadFrameWriteRequest(addon_env env, addon_value metadataValue
     }
     if (request.componentSize % 8 != 0) {
         throw std::runtime_error("Only byte-aligned component sizes can be written by the frame writer");
+    }
+    if (!IsEightBitRgbSourceFormat(request.pixelFormat, request.components, request.componentSize)) {
+        throw std::runtime_error("Recording requires 8-bit RGB or RGBA pixels");
     }
     (void)NormalizeRequestedFrameStorage(request);
 
@@ -379,95 +368,49 @@ std::string ReadScanRecordingsOutputDir(addon_env env, addon_value requestValue)
     return outputDir;
 }
 
-std::string ReadScanSequenceFramesDir(addon_env env, addon_value requestValue) {
-    addon_valuetype type = addon_undefined;
-    Check(UxpAddonApis.uxp_addon_typeof(env, requestValue, &type));
-    if (type != addon_object) {
-        throw std::runtime_error("scan_sequence request must be an object");
-    }
+fs::path ReadScanFramesDir(addon_env env, addon_callback_info info, const std::string& action) {
+    addon_value args[1] = {nullptr};
+    size_t argc = 1;
+    Check(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, args, nullptr, nullptr));
+    if (argc != 1) throw std::runtime_error(action + "({ framesDir }) expects 1 argument");
 
-    std::string framesDir = GetStringProperty(env, requestValue, "framesDir");
-    if (framesDir.empty()) {
-        throw std::runtime_error("scan_sequence framesDir is empty");
-    }
-    return framesDir;
+    addon_valuetype type = addon_undefined;
+    Check(UxpAddonApis.uxp_addon_typeof(env, args[0], &type));
+    if (type != addon_object) throw std::runtime_error(action + " request must be an object");
+    const auto framesDir = GetStringProperty(env, args[0], "framesDir");
+    if (framesDir.empty()) throw std::runtime_error(action + " framesDir is empty");
+    return PathFromUtf8(framesDir);
 }
 
-ExportRequest ReadExportRequest(addon_env env, addon_value requestValue) {
+template <typename FrameSetRequest>
+NativeFfmpegExportRequest ReadExportOptions(
+    addon_env env, addon_value value, const std::string& action, FrameSetRequest& frames) {
     addon_valuetype type = addon_undefined;
-    Check(UxpAddonApis.uxp_addon_typeof(env, requestValue, &type));
-    if (type != addon_object) {
-        throw std::runtime_error("export_session request must be an object");
+    Check(UxpAddonApis.uxp_addon_typeof(env, value, &type));
+    if (type != addon_object) throw std::runtime_error(action + " request must be an object");
+
+    frames.aspectRatioMode = GetOptionalStringProperty(env, value, "aspectRatioMode", "strict");
+    frames.aspectRatioKey = GetOptionalStringProperty(env, value, "aspectRatioKey", "");
+    frames.maxWidth = GetUInt32Property(env, value, "maxWidth");
+    if (!IsSupportedAspectRatioMode(frames.aspectRatioMode)) {
+        throw std::runtime_error(action + " aspectRatioMode must be strict, pad, or majority");
+    }
+    if (frames.maxWidth < MIN_EXPORT_MAX_WIDTH || frames.maxWidth > MAX_EXPORT_MAX_WIDTH) {
+        throw std::runtime_error(action + " maxWidth must be between 16 and 16384");
     }
 
-    ExportRequest request;
-    request.outputDir = GetStringProperty(env, requestValue, "outputDir");
-    request.sessionId = GetStringProperty(env, requestValue, "sessionId");
-    request.aspectRatioMode = GetOptionalStringProperty(env, requestValue, "aspectRatioMode", "strict");
-    request.targetDurationSeconds = GetDoubleProperty(env, requestValue, "targetDurationSeconds");
-    request.outputFps = GetUInt32Property(env, requestValue, "outputFps");
-    request.maxWidth = GetUInt32Property(env, requestValue, "maxWidth");
-    request.crf = GetUInt32Property(env, requestValue, "crf");
-
-    if (request.outputDir.empty()) {
-        throw std::runtime_error("export_session outputDir is empty");
-    }
-    if (!IsSafeIdentifier(request.sessionId)) {
-        throw std::runtime_error("export_session sessionId must contain only letters, digits, '_' or '-'");
-    }
-    if (request.sessionId != kRecordingTimelineId) {
-        throw std::runtime_error("export_session sessionId must use the recording timeline id");
-    }
-    if (!IsSupportedAspectRatioMode(request.aspectRatioMode)) {
-        throw std::runtime_error("export_session aspectRatioMode must be strict, pad, or majority");
-    }
+    NativeFfmpegExportRequest request;
+    request.targetDurationSeconds = GetDoubleProperty(env, value, "targetDurationSeconds");
+    request.outputFps = GetUInt32Property(env, value, "outputFps");
+    request.crf = GetUInt32Property(env, value, "crf");
     if (!std::isfinite(request.targetDurationSeconds) || request.targetDurationSeconds <= 0 || request.targetDurationSeconds > 3600) {
-        throw std::runtime_error("export_session targetDurationSeconds must be > 0 and <= 3600");
+        throw std::runtime_error(action + " targetDurationSeconds must be > 0 and <= 3600");
     }
     if (request.outputFps == 0 || request.outputFps > 120) {
-        throw std::runtime_error("export_session outputFps must be between 1 and 120");
-    }
-    if (request.maxWidth < MIN_EXPORT_MAX_WIDTH || request.maxWidth > MAX_EXPORT_MAX_WIDTH) {
-        throw std::runtime_error("export_session maxWidth must be between 16 and 16384");
+        throw std::runtime_error(action + " outputFps must be between 1 and 120");
     }
     if (request.crf > 51) {
-        throw std::runtime_error("export_session crf must be between 0 and 51");
-    }
-    return request;
-}
-
-SequenceExportRequest ReadSequenceExportRequest(addon_env env, addon_value requestValue) {
-    addon_valuetype type = addon_undefined;
-    Check(UxpAddonApis.uxp_addon_typeof(env, requestValue, &type));
-    if (type != addon_object) {
-        throw std::runtime_error("export_sequence request must be an object");
-    }
-
-    SequenceExportRequest request;
-    request.framesDir = GetStringProperty(env, requestValue, "framesDir");
-    request.aspectRatioMode = GetOptionalStringProperty(env, requestValue, "aspectRatioMode", "strict");
-    request.targetDurationSeconds = GetDoubleProperty(env, requestValue, "targetDurationSeconds");
-    request.outputFps = GetUInt32Property(env, requestValue, "outputFps");
-    request.maxWidth = GetUInt32Property(env, requestValue, "maxWidth");
-    request.crf = GetUInt32Property(env, requestValue, "crf");
-
-    if (request.framesDir.empty()) {
-        throw std::runtime_error("export_sequence framesDir is empty");
-    }
-    if (!IsSupportedAspectRatioMode(request.aspectRatioMode)) {
-        throw std::runtime_error("export_sequence aspectRatioMode must be strict, pad, or majority");
-    }
-    if (!std::isfinite(request.targetDurationSeconds) || request.targetDurationSeconds <= 0 || request.targetDurationSeconds > 3600) {
-        throw std::runtime_error("export_sequence targetDurationSeconds must be > 0 and <= 3600");
-    }
-    if (request.outputFps == 0 || request.outputFps > 120) {
-        throw std::runtime_error("export_sequence outputFps must be between 1 and 120");
-    }
-    if (request.maxWidth < MIN_EXPORT_MAX_WIDTH || request.maxWidth > MAX_EXPORT_MAX_WIDTH) {
-        throw std::runtime_error("export_sequence maxWidth must be between 16 and 16384");
-    }
-    if (request.crf > 51) {
-        throw std::runtime_error("export_sequence crf must be between 0 and 51");
+        throw std::runtime_error(action + " crf must be between 0 and 51");
     }
     return request;
 }
@@ -519,6 +462,9 @@ std::string BuildFrameMetadataJson(
     json << "  \"schema\": \"ok-record.frame.v1\",\n";
     json << "  \"sessionId\": \"" << JsonEscape(request.sessionId) << "\",\n";
     json << "  \"requestId\": \"" << JsonEscape(request.requestId) << "\",\n";
+    if (!request.documentExtension.empty()) {
+        json << "  \"documentExtension\": \"" << request.documentExtension << "\",\n";
+    }
     json << "  \"frameIndex\": " << frameIndex << ",\n";
     json << "  \"frameName\": \"" << JsonEscape(frameName) << "\",\n";
     json << "  \"capturedAt\": \"" << JsonEscape(request.capturedAt) << "\",\n";
@@ -676,6 +622,7 @@ addon_value CreateSequenceScanValue(
     Check(UxpAddonApis.uxp_addon_create_object(env, &result));
     SetStringProperty(env, result, "schema", "ok-record.sequence-scan-result.v1");
     SetPathProperty(env, result, "framesDir", framesDir);
+    SetPathProperty(env, result, "exportsDir", GetSequenceExportRoot(framesDir) / "exports");
     SetBoolProperty(env, result, "exists", fs::exists(framesDir));
     SetNumberProperty(env, result, "frameCount", static_cast<double>(frames.size()));
     if (frames.empty()) {
@@ -699,14 +646,7 @@ addon_value CreateSequenceScanValue(
     const SequenceFrameRecord& firstFrame = frames.front();
     const SequenceFrameRecord& lastFrame = frames.back();
     const FrameStorageSpec storageSpec = GetSequenceFrameStorageSpec(firstFrame);
-    std::vector<ExportAspectGroup> aspectGroups;
-    for (const SequenceFrameRecord& frame : frames) {
-        const ImageDimensions dimensions = ReadEncodedImageDimensions(frame.framePath);
-        if (dimensions.width > 0 && dimensions.height > 0) {
-            AddExportAspectGroupFrame(aspectGroups, dimensions.width, dimensions.height);
-        }
-    }
-    const ExportAspectGroup majorityAspectGroup = SelectMajorityAspectGroup(aspectGroups);
+    const auto ratios = AnalyzeSequenceFrames(frames);
     SetNumberProperty(env, result, "firstFrameIndex", firstFrame.frameIndex);
     SetNumberProperty(env, result, "lastFrameIndex", lastFrame.frameIndex);
     SetStringProperty(env, result, "firstFrameName", firstFrame.frameName);
@@ -717,10 +657,10 @@ addon_value CreateSequenceScanValue(
     SetNumberProperty(env, result, "indexDigits", firstFrame.indexDigits);
     SetStringProperty(env, result, "frameExtension", firstFrame.frameExtension);
     SetStringProperty(env, result, "frameStorageFormat", storageSpec.storageFormat);
-    SetBoolProperty(env, result, "aspectRatioConsistent", aspectGroups.size() <= 1);
-    SetStringProperty(env, result, "aspectRatioGroupsJson", BuildExportAspectGroupsJson(aspectGroups));
-    SetStringProperty(env, result, "majorityAspectRatioKey", majorityAspectGroup.key);
-    SetNumberProperty(env, result, "majorityAspectRatioFrameCount", majorityAspectGroup.frameCount);
+    SetBoolProperty(env, result, "aspectRatioConsistent", ratios.groups.size() <= 1);
+    SetStringProperty(env, result, "aspectRatioGroupsJson", BuildAspectRatioGroupsJson(ratios));
+    SetStringProperty(env, result, "majorityAspectRatioKey", ratios.majorityKey);
+    SetNumberProperty(env, result, "majorityAspectRatioFrameCount", ratios.majorityFrameCount);
     return result;
 }
 
@@ -1091,6 +1031,9 @@ addon_value CreateNativeExportResultValue(
     SetPathProperty(env, result, "progressPath", exportResult.progressPath);
     SetNumberProperty(env, result, "frameCount", exportResult.sourceFrameCount);
     SetNumberProperty(env, result, "sourceFrameCount", exportResult.sourceFrameCount);
+    SetNumberProperty(env, result, "aspectExcludedFrameCount", exportResult.aspectExcludedFrameCount);
+    SetNumberProperty(env, result, "encodedFrameCount", exportResult.progress.frame);
+    SetNumberProperty(env, result, "actualDurationSeconds", exportResult.actualDurationSeconds);
     SetNumberProperty(env, result, "exportedFrameCount", exportResult.exportedFrameCount);
     SetNumberProperty(env, result, "skippedFrameCount", exportResult.skippedFrameCount);
     SetBoolProperty(env, result, "samplingApplied", exportResult.samplingApplied);
@@ -1105,6 +1048,7 @@ addon_value CreateNativeExportResultValue(
     SetStringProperty(env, result, "inputPixelFormat", frameSet.metadata.pixelFormat);
     SetStringProperty(env, result, "inputFrameStorageFormat", frameSet.storageSpec.storageFormat);
     SetStringProperty(env, result, "inputFrameExtension", frameSet.storageSpec.frameExtension);
+    SetStringProperty(env, result, "inputFrameQualityPreset", frameSet.metadata.frameQualityPreset);
     SetStringProperty(env, result, "filter", exportResult.filter);
     SetExportProgressProperties(env, result, exportResult.progress);
     return result;
@@ -1162,8 +1106,8 @@ addon_value WriteFrame(addon_env env, addon_callback_info info) {
         fs::create_directories(exportsDir);
         fs::create_directories(logsDir);
 
-        const TailRecoveryResult tailRecovery = RecoverDamagedCommittedTail(framesDir);
-        std::vector<CommittedFrameRecord> frames = CollectCommittedFrames(framesDir);
+        TailRecoveryResult tailRecovery;
+        auto frames = RecoverAndCollectCommittedFrames(framesDir, tailRecovery);
         const FrameStorageSpec storageSpec = SelectFrameStorageSpec(frames, request);
         if (!frames.empty()) {
             const FrameMetadata firstMetadata = ReadFrameMetadata(frames.front().metadataJson);
@@ -1282,19 +1226,19 @@ addon_value WriteStepFrame(addon_env env, addon_callback_info info) {
 
         const fs::path outputDir = PathFromUtf8(request.outputDir);
         fs::create_directories(outputDir);
-        const uint32_t frameIndex = FindNextStepFrameIndex(outputDir);
+        const auto steps = ScanStepFrames(outputDir);
+        const uint32_t frameIndex = steps.NextIndex();
         const std::string frameName = FormatStepFrameName(frameIndex);
         const fs::path finalFramePath = outputDir / (frameName + kPngFrameExtension);
         const fs::path tempFramePath = outputDir / (frameName + std::string(kPngFrameExtension) + ".tmp");
 
         const uint64_t encodedByteLength = WritePngFrameAtomically(tempFramePath, finalFramePath, frameData, actualByteLength, request);
-        const std::vector<SequenceFrameRecord> frames = CollectStepFrames(outputDir);
 
         addon_value result = nullptr;
         Check(UxpAddonApis.uxp_addon_create_object(env, &result));
         SetStringProperty(env, result, "schema", "ok-record.step-result.v1");
         SetPathProperty(env, result, "rootPath", outputDir);
-        SetNumberProperty(env, result, "frameCount", static_cast<double>(frames.size()));
+        SetNumberProperty(env, result, "frameCount", static_cast<double>(steps.frameCount) + 1);
         SetStringProperty(env, result, "capturedAt", request.capturedAt);
         SetNumberProperty(env, result, "frameIndex", frameIndex);
         SetStringProperty(env, result, "frameName", frameName);
@@ -1314,17 +1258,26 @@ addon_value WriteStepFrame(addon_env env, addon_callback_info info) {
     }
 }
 
+addon_value ScanSteps(addon_env env, addon_callback_info info) {
+    try {
+        const auto steps = ScanStepFrames(ReadScanFramesDir(env, info, "scan_steps"));
+        addon_value result = nullptr;
+        Check(UxpAddonApis.uxp_addon_create_object(env, &result));
+        SetStringProperty(env, result, "schema", "ok-record.step-scan-result.v1");
+        SetNumberProperty(env, result, "frameCount", steps.frameCount);
+        SetNumberProperty(env, result, "lastFrameIndex", steps.lastFrameIndex);
+        SetPathProperty(env, result, "lastFramePath", steps.lastFramePath);
+        return result;
+    } catch (const std::exception& exception) {
+        return ThrowAddonError(env, exception.what());
+    } catch (...) {
+        return ThrowAddonError(env, "Unknown native scan_steps error");
+    }
+}
+
 addon_value ScanSequence(addon_env env, addon_callback_info info) {
     try {
-        addon_value args[1] = {nullptr};
-        size_t argc = 1;
-        Check(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, args, nullptr, nullptr));
-        if (argc != 1) {
-            throw std::runtime_error("scan_sequence({ framesDir }) expects 1 argument");
-        }
-
-        const std::string framesDir = ReadScanSequenceFramesDir(env, args[0]);
-        const fs::path framesPath = PathFromUtf8(framesDir);
+        const auto framesPath = ReadScanFramesDir(env, info, "scan_sequence");
         const std::vector<SequenceFrameRecord> frames = CollectExportableSequenceFrames(framesPath);
         return CreateSequenceScanValue(env, framesPath, frames);
     } catch (const std::exception& exception) {
@@ -1347,7 +1300,15 @@ addon_value ScanRecordings(addon_env env, addon_callback_info info) {
         StorageMutation storageMutation;
         const fs::path recordingsRoot = GetRecordingsRootPath(outputDir);
         const RecordingSessionScanSummary scan = ScanRecordingSessions(recordingsRoot);
-        return CreateRecordingsScanValue(env, recordingsRoot, scan);
+        addon_value result = CreateRecordingsScanValue(env, recordingsRoot, scan);
+        // Old sidecars cannot identify which sibling created an automatic project.
+        const auto documentPath = PathFromUtf8(GetOptionalStringProperty(env, args[0], "documentPath", ""));
+        if (!scan.sessions.empty() && !documentPath.empty()) {
+            auto sibling = documentPath;
+            sibling.replace_extension(NormalizeExtension(documentPath) == ".psd" ? ".psb" : ".psd");
+            SetBoolProperty(env, result, "hasDocumentSibling", fs::exists(sibling));
+        }
+        return result;
     } catch (const std::exception& exception) {
         return ThrowAddonError(env, exception.what());
     } catch (...) {
@@ -1420,29 +1381,25 @@ addon_value ExportSession(addon_env env, addon_callback_info info) {
         size_t argc = 1;
         Check(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, args, nullptr, nullptr));
         if (argc != 1) {
-            throw std::runtime_error("export_session({ outputDir, sessionId, aspectRatioMode, targetDurationSeconds, outputFps, maxWidth, crf }) expects 1 argument");
+            throw std::runtime_error("export_session({ outputDir, sessionId, aspectRatioMode, aspectRatioKey, targetDurationSeconds, outputFps, maxWidth, crf }) expects 1 argument");
         }
 
-        const ExportRequest request = ReadExportRequest(env, args[0]);
+        TimelineExportFrameSetRequest frameSetRequest;
+        const auto options = ReadExportOptions(env, args[0], "export_session", frameSetRequest);
+        frameSetRequest.outputDir = GetStringProperty(env, args[0], "outputDir");
+        if (frameSetRequest.outputDir.empty()) throw std::runtime_error("export_session outputDir is empty");
+        const auto sessionId = GetStringProperty(env, args[0], "sessionId");
+        if (sessionId != kRecordingTimelineId) {
+            throw std::runtime_error("export_session sessionId must use the recording timeline id");
+        }
         auto tailRecovery = std::make_shared<TailRecoveryResult>();
         return exportTasks.at(env)->Start(env,
-            [request, tailRecovery](const std::atomic_bool& cancelled, const ExportProgressCallback& progress) {
-                CheckExportCancelled(&cancelled);
-                TimelineExportFrameSetRequest frameSetRequest;
-                frameSetRequest.outputDir = request.outputDir;
-                frameSetRequest.aspectRatioMode = request.aspectRatioMode;
-                frameSetRequest.maxWidth = request.maxWidth;
-                const fs::path framesDir = GetRecordingsRootPath(request.outputDir) / "frames";
-                *tailRecovery = RecoverDamagedCommittedTail(framesDir, &cancelled);
-                CheckExportCancelled(&cancelled);
+            [frameSetRequest, options, sessionId, tailRecovery](const std::atomic_bool& cancelled, const ExportProgressCallback& progress) {
                 ExportFrameSet frameSet = BuildTimelineExportFrameSet(frameSetRequest, tailRecovery.get(), &cancelled);
-                NativeFfmpegExportRequest exportRequest;
-                exportRequest.targetDurationSeconds = request.targetDurationSeconds;
-                exportRequest.outputFps = request.outputFps;
-                exportRequest.crf = request.crf;
+                auto exportRequest = options;
                 exportRequest.exportIdSuffix = FormatFrameName(frameSet.frames.back().frameIndex);
                 NativeFfmpegExportResult exportResult = RunNativeFfmpegExport(frameSet, exportRequest, &cancelled, progress);
-                return [sessionId = request.sessionId, frameSet = std::move(frameSet),
+                return [sessionId, frameSet = std::move(frameSet),
                         exportRequest, exportResult = std::move(exportResult)](addon_env scriptEnv) {
                     return CreateNativeExportResultValue(scriptEnv, sessionId, frameSet, exportRequest, exportResult);
                 };
@@ -1463,21 +1420,17 @@ addon_value ExportSequence(addon_env env, addon_callback_info info) {
         size_t argc = 1;
         Check(UxpAddonApis.uxp_addon_get_cb_info(env, info, &argc, args, nullptr, nullptr));
         if (argc != 1) {
-            throw std::runtime_error("export_sequence({ framesDir, targetDurationSeconds, outputFps, maxWidth, crf }) expects 1 argument");
+            throw std::runtime_error("export_sequence({ framesDir, aspectRatioMode, aspectRatioKey, targetDurationSeconds, outputFps, maxWidth, crf }) expects 1 argument");
         }
 
-        const SequenceExportRequest request = ReadSequenceExportRequest(env, args[0]);
+        SequenceExportFrameSetRequest frameSetRequest;
+        const auto options = ReadExportOptions(env, args[0], "export_sequence", frameSetRequest);
+        frameSetRequest.framesDir = GetStringProperty(env, args[0], "framesDir");
+        if (frameSetRequest.framesDir.empty()) throw std::runtime_error("export_sequence framesDir is empty");
         return exportTasks.at(env)->Start(env,
-            [request](const std::atomic_bool& cancelled, const ExportProgressCallback& progress) {
-                SequenceExportFrameSetRequest frameSetRequest;
-                frameSetRequest.framesDir = request.framesDir;
-                frameSetRequest.aspectRatioMode = request.aspectRatioMode;
-                frameSetRequest.maxWidth = request.maxWidth;
+            [frameSetRequest, options](const std::atomic_bool& cancelled, const ExportProgressCallback& progress) {
                 ExportFrameSet frameSet = BuildSequenceExportFrameSet(frameSetRequest, &cancelled);
-                NativeFfmpegExportRequest exportRequest;
-                exportRequest.targetDurationSeconds = request.targetDurationSeconds;
-                exportRequest.outputFps = request.outputFps;
-                exportRequest.crf = request.crf;
+                auto exportRequest = options;
                 exportRequest.exportIdSuffix = frameSet.frames.back().frameName;
                 NativeFfmpegExportResult exportResult = RunNativeFfmpegExport(frameSet, exportRequest, &cancelled, progress);
                 return [frameSet = std::move(frameSet), exportRequest,
@@ -1565,6 +1518,7 @@ addon_value Init(addon_env env, addon_value exports, const addon_apis& addonAPIs
     ExportFunction(env, exports, addonAPIs, "write_step_frame", WriteStepFrame);
     ExportFunction(env, exports, addonAPIs, "scan_recordings", ScanRecordings);
     ExportFunction(env, exports, addonAPIs, "inspect_recording_project", InspectRecordingProject);
+    ExportFunction(env, exports, addonAPIs, "scan_steps", ScanSteps);
     ExportFunction(env, exports, addonAPIs, "scan_sequence", ScanSequence);
     ExportFunction(env, exports, addonAPIs, "clear_recording", ClearRecording);
     ExportFunction(env, exports, addonAPIs, "export_session", ExportSession);

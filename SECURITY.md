@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-This repository is pre-1.0. Security fixes should target the current `main` branch unless a release branch is explicitly created later.
+Target security fixes to `main` unless the maintainer designates a release branch.
 
 ## Reporting
 

@@ -15,6 +15,7 @@ const results = {
   writeStepFrame: { frameName: "step_001.png" },
   scanRecordings: { schema: contract.scan.schema, sessions: [] },
   projectInspection: { schema: "ok-record.project-inspection.v1", kind: "managed", outputDir: "E:\\Project", reason: "" },
+  scanSteps: { schema: contract.scan.stepSchema, frameCount: 2 },
   scanSequence: { schema: contract.scan.sequenceSchema, frames: [] },
   clearRecording: { schema: contract.export.clearRecordingSchema, frameCount: 0 },
   exportSession: { schema: contract.export.schema, outputPath: "session.mp4" },
@@ -43,6 +44,10 @@ const addonMock = {
   inspect_recording_project(request) {
     calls.push({ name: "inspect_recording_project", args: [request] });
     return results.projectInspection;
+  },
+  scan_steps(request) {
+    calls.push({ name: "scan_steps", args: [request] });
+    return results.scanSteps;
   },
   scan_sequence(request) {
     calls.push({ name: "scan_sequence", args: [request] });
@@ -92,6 +97,7 @@ try {
     "scan_recordings",
     "inspect_recording_project",
     "scan_sequence",
+    "scan_steps",
     "clear_recording",
     "export_session",
     "export_sequence",
@@ -103,6 +109,7 @@ try {
     exportResult: contract.export.schema,
     exportTaskProgress: "ok-record.export-task-progress.v1",
     scanResult: contract.scan.schema,
+    stepScanResult: contract.scan.stepSchema,
     sequenceScanResult: contract.scan.sequenceSchema,
     projectInspection: "ok-record.project-inspection.v1",
   });
@@ -129,10 +136,17 @@ try {
   const sequenceScanRequest = { framesDir: "E:\\Project\\frames" };
   assert.strictEqual(await bridge.scanSequence(sequenceScanRequest), results.scanSequence);
   assertLastCall("scan_sequence", [sequenceScanRequest]);
+  assert.strictEqual(await bridge.scanSteps(sequenceScanRequest), results.scanSteps);
+  assertLastCall("scan_steps", [sequenceScanRequest]);
+  results.scanSteps = { schema: "wrong.schema" };
+  await assert.rejects(bridge.scanSteps(sequenceScanRequest), /Native scan_steps/);
 
   const clearRecordingRequest = { outputDir: "E:\\Project" };
   assert.strictEqual(await bridge.clearRecording(clearRecordingRequest), results.clearRecording);
   assertLastCall("clear_recording", [clearRecordingRequest]);
+  const beforeRejectedClear = calls.length;
+  await assert.rejects(bridge.clearRecording(clearRecordingRequest, () => { throw new Error("document changed"); }), /document changed/);
+  assert.strictEqual(calls.length, beforeRejectedClear, "revalidate the locked clear target after addon loading");
 
   const sessionExportRequest = { outputDir: "E:\\Project", sessionId: "Timeline" };
   assert.strictEqual(await bridge.exportSession(sessionExportRequest), results.exportSession);

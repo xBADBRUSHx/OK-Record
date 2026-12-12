@@ -34,6 +34,8 @@
   },
   "frame": {
     "schema": "ok-record.frame.v1",
+    "recordingBitsPerChannel": 8,
+    "documentExtensionField": "documentExtension",
     "defaultStorageFormat": "jpeg",
     "defaultExtension": ".jpg",
     "pngStorageFormat": "png",
@@ -91,6 +93,9 @@
   "scan": {
     "schema": "ok-record.scan-result.v1",
     "sequenceSchema": "ok-record.sequence-scan-result.v1",
+    "exportsDirField": "exportsDir",
+    "hasDocumentSiblingField": "hasDocumentSibling",
+    "stepSchema": "ok-record.step-scan-result.v1",
     "activeSessionField": "activeSession",
     "firstFrameMetadataField": "firstFrameMetadataJson",
     "exportFrameMetadataConsistentField": "exportFrameMetadataConsistent",
@@ -173,6 +178,11 @@
   "export": {
     "schema": "ok-record.export-result.v1",
     "clearRecordingSchema": "ok-record.clear-recording-result.v1",
+    "inputFrameQualityPresetField": "inputFrameQualityPreset",
+    "aspectRatioKeyField": "aspectRatioKey",
+    "aspectExcludedFrameCountField": "aspectExcludedFrameCount",
+    "encodedFrameCountField": "encodedFrameCount",
+    "actualDurationSecondsField": "actualDurationSeconds",
     "aspectRatioModes": [
       "strict",
       "pad",

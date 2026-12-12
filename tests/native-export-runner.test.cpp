@@ -1,7 +1,10 @@
 #include "export_frame_set.h"
 #include "export_runner.h"
+#include "rgb_icc_profile.h"
 
+#include <array>
 #include <cassert>
+#include <cstdlib>
 #include <chrono>
 #include <exception>
 #include <filesystem>
@@ -166,6 +169,22 @@ void WriteCommittedExportFrame(
     WriteText(framesDir / (frameName + ".json"), ExportFrameMetadataJson(frameIndex, width, height, bytes.size()));
 }
 
+void AssertTimelinePresetDimensions(const fs::path& root) {
+    using namespace ok_record;
+    const auto project = root / "4k-timeline";
+    const auto frames = GetRecordingsRootPath(PathToUtf8(project)) / "frames";
+    const auto check = [&](uint32_t width, uint32_t height, uint32_t expectedWidth, uint32_t expectedHeight) {
+        WriteCommittedExportFrame(frames, 1, width, height, MakeTinyJpeg());
+        const auto set = BuildTimelineExportFrameSet({PathToUtf8(project), "strict", 3840});
+        assert(set.outputWidth == expectedWidth && set.outputHeight == expectedHeight);
+    };
+    check(2000, 3000, 2000, 3000);
+    check(3000, 2000, 3000, 2000);
+    check(4000, 6000, 2560, 3840);
+    check(6000, 4000, 3840, 2560);
+    check(3840, 5760, 2560, 3840);
+}
+
 void AssertTimelineFrameSetDiscovery(const fs::path& root) {
     using namespace ok_record;
 
@@ -199,6 +218,22 @@ void AssertTimelineFrameSetDiscovery(const fs::path& root) {
     assert(majorityFrameSet.frames[0].frameIndex == 1);
     assert(majorityFrameSet.frames[1].frameIndex == 3);
     assert(!majorityFrameSet.padToOutput);
+    assert(majorityFrameSet.aspectExcludedFrameCount == 1);
+
+    majorityRequest.aspectRatioKey = "1:1";
+    ExpectThrowsContaining([&] { BuildTimelineExportFrameSet(majorityRequest); }, "no longer has the most frames");
+    WriteCommittedExportFrame(framesDir, 4, 8, 8, encodedBytes);
+    const auto squares = BuildTimelineExportFrameSet(majorityRequest);
+    assert(squares.outputWidth == 8 && squares.outputHeight == 8);
+    assert(squares.frames.front().frameIndex == 2 && squares.frames.back().frameIndex == 4);
+    majorityRequest.aspectRatioKey = "2:1";
+    const auto landscape = BuildTimelineExportFrameSet(majorityRequest);
+    assert(landscape.outputWidth == 4 && landscape.outputHeight == 2);
+    assert(landscape.frames.front().frameIndex == 1 && landscape.frames.back().frameIndex == 3);
+    majorityRequest.aspectRatioKey.clear();
+    ExpectThrowsContaining([&] { BuildTimelineExportFrameSet(majorityRequest); }, "explicit aspectRatioKey");
+    const auto padded = BuildTimelineExportFrameSet(padRequest);
+    assert(padded.padToOutput && padded.frames.size() == 4 && padded.aspectExcludedFrameCount == 0);
 }
 
 void AssertTimelineTailRecoveryForExport(const fs::path& root) {
@@ -219,6 +254,19 @@ void AssertTimelineTailRecoveryForExport(const fs::path& root) {
     assert(frameSet.tailRecovery.frames.front().reason == "frame-size-mismatch");
     assert(fs::exists(frameSet.tailRecovery.quarantineDir / "frames" / "frame_000002.jpg"));
     assert(BuildTimelineExportFrameSet(request).tailRecovery.frames.empty());
+
+    // A later export failure must still report any quarantine already completed.
+    WriteCommittedExportFrame(framesDir, 2, 2, 2, frameBytes);
+    WriteCommittedExportFrame(framesDir, 3, 2, 2, frameBytes);
+    WriteBytes(framesDir / "frame_000003.jpg", {4, 5, 6});
+    TailRecoveryResult recovery;
+    std::atomic_bool cancelled{true};
+    ExpectThrowsContaining([&] { BuildTimelineExportFrameSet(request, &recovery, &cancelled); }, "Export cancelled");
+    assert(recovery.frames.empty() && fs::exists(framesDir / "frame_000003.jpg"));
+    cancelled = false;
+    ExpectThrowsContaining([&] { BuildTimelineExportFrameSet(request, &recovery, &cancelled); }, "mixed aspect ratios");
+    assert(recovery.frames.size() == 1 && recovery.frames.front().frameIndex == 3);
+    assert(fs::exists(recovery.quarantineDir / "frames" / "frame_000003.jpg"));
 }
 
 void AssertTimelineMissingInitialFrameRejected(const fs::path& root) {
@@ -290,6 +338,40 @@ void AssertRecordingProjectInspection(const fs::path& root) {
     const RecordingProjectInspection clearing = InspectRecordingProjectPath(framesDir);
     assert(clearing.kind == "ambiguous");
     assert(clearing.reason.find("retry clear_recording") != std::string::npos);
+}
+
+void AssertStepFrameScan(const fs::path& root) {
+    using namespace ok_record;
+    const auto directory = root / "manual steps";
+    const auto empty = ScanStepFrames(directory);
+    assert(empty.frameCount == 0 && empty.NextIndex() == 1 && empty.lastFramePath.empty());
+    assert(!fs::exists(directory));
+    fs::create_directories(directory);
+    WriteBytes(directory / "step_999.png", MakeTinyPng());
+    const auto next = FormatStepFrameName(ScanStepFrames(directory).NextIndex());
+    assert(next == "step_1000");
+    WriteBytes(directory / (next + ".png"), MakeTinyPng());
+    const auto set = BuildSequenceExportFrameSet({PathToUtf8(directory)});
+    assert(set.frames.size() == 2 && set.frames.back().frameIndex == 1000);
+    WriteText(directory / "step_1002.png", "names only");
+    WriteText(directory / "step_1003.png.tmp", "in progress");
+    WriteText(directory / "notes.txt", "not an image");
+    const auto steps = ScanStepFrames(directory);
+    assert(steps.frameCount == 3 && steps.NextIndex() == 1003);
+    assert(steps.lastFramePath == directory / "step_1002.png");
+    ExpectThrowsContaining([&] { CollectExportableSequenceFrames(directory); }, "not contiguous");
+    WriteText(directory / "frame_000005.png", "other sequence");
+    assert(ScanStepFrames(directory).frameCount == 3);
+
+    const auto invalid = root / "inconsistent padding";
+    fs::create_directories(invalid);
+    WriteText(invalid / "step_001.png", "");
+    WriteText(invalid / "step_0002.png", "");
+    ExpectThrowsContaining([&] { CollectExportableSequenceFrames(invalid); }, "mixed frame naming");
+    WriteText(invalid / "step_4294967295.png", "");
+    ExpectThrowsContaining([&] { ScanStepFrames(invalid).NextIndex(); }, "index overflow");
+    WriteText(invalid / "step_4294967296.png", "");
+    ExpectThrowsContaining([&] { ScanStepFrames(invalid); }, "index overflow");
 }
 
 void AssertSequenceFrameSetDiscovery(const fs::path& root) {
@@ -426,7 +508,53 @@ void AssertSrgbJpegSnapshot(const fs::path& root) {
     });
     assert(encodedOriginals);
     assert(video.sourceFrameCount == 2 && video.progress.frame == 30);
-    assert(video.filter.find("colorspace=all=bt709") != std::string::npos);
+    assert(video.filter.find("trc=srgb") != std::string::npos);
+}
+
+// Use the source RGB swatches as the oracle for the decoded video. A matching
+// transfer label alone cannot catch a second curve applied to the actual samples.
+void AssertArtworkPlayback(const fs::path& root) {
+    using namespace ok_record;
+    const auto previousDirectory = fs::current_path();
+    fs::current_path(root);
+    const std::array<std::array<uint8_t, 3>, 4> swatches{{
+        {32, 32, 32}, {60, 70, 79}, {128, 128, 128}, {180, 128, 85}
+    }};
+    constexpr int width = 64, height = 16;
+    {
+        std::ofstream image("swatches.ppm", std::ios::binary);
+        image << "P6\n64 16\n255\n";
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+                image.write(reinterpret_cast<const char*>(swatches[x / 16].data()), 3);
+    }
+    if (std::system("ffmpeg -v error -nostdin -i swatches.ppm -frames:v 1 swatches.png "
+                    "-frames:v 1 -q:v 1 swatches.jpg") != 0)
+        throw std::runtime_error("Unable to generate sRGB playback fixtures");
+    for (const std::string ext : {".png", ".jpg"}) {
+        const auto project = root / ("swatches" + ext + "-timeline");
+        const auto frames = GetRecordingsRootPath(PathToUtf8(project)) / "frames";
+        fs::create_directories(frames);
+        const auto file = frames / ("frame_000001" + ext);
+        fs::copy_file("swatches" + ext, file);
+        WriteText(frames / "frame_000001.json", ExportFrameMetadataJson(1, width, height, fs::file_size(file), ext));
+        const auto set = BuildTimelineExportFrameSet({PathToUtf8(project), "strict", 1920});
+        const auto video = RunNativeFfmpegExport(set, {1, 1, 16, "playback"});
+        const auto encoded = ReadText(video.outputPath);
+        // nclx: BT.709 primaries, sRGB transfer, BT.709 matrix, limited range.
+        assert(encoded.find(std::string("nclx\0\1\0\15\0\1\0", 11)) != std::string::npos);
+        fs::copy_file(video.outputPath, "playback.mp4", fs::copy_options::overwrite_existing);
+        if (std::system("ffmpeg -v error -nostdin -y -i playback.mp4 -frames:v 1 -pix_fmt rgb24 -f rawvideo playback.rgb") != 0)
+            throw std::runtime_error("Unable to decode the published sRGB test video");
+        const auto pixels = ReadText("playback.rgb");
+        assert(pixels.size() == width * height * 3);
+        for (size_t i = 0; i < swatches.size(); ++i) {
+            const size_t center = (width * (height / 2) + i * 16 + 8) * 3;
+            for (size_t c = 0; c < 3; ++c)
+                assert(std::abs(static_cast<uint8_t>(pixels[center + c]) - swatches[i][c]) <= 4);
+        }
+    }
+    fs::current_path(previousDirectory);
 }
 
 void AssertResizedStepsKeepDuration(const fs::path& root) {
@@ -448,57 +576,116 @@ void AssertResizedStepsKeepDuration(const fs::path& root) {
     assert(video.exportedFrameCount == 2 && video.progress.frame == 30);
 }
 
+void AssertMixedSequenceCounts(const fs::path& root) {
+    using namespace ok_record;
+    const auto steps = root / "mixed sequence" / "frames";
+    fs::create_directories(steps);
+    const std::vector<uint8_t> wide = { // 4x2 RGB PNG
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+        0, 0, 0, 4, 0, 0, 0, 2, 8, 2, 0, 0, 0, 240, 202, 234,
+        52, 0, 0, 0, 16, 73, 68, 65, 84, 120, 156, 99, 80, 72, 216, 0,
+        71, 12, 200, 28, 0, 119, 26, 9, 129, 89, 15, 75, 166, 0, 0, 0,
+        0, 73, 69, 78, 68, 174, 66, 96, 130,
+    };
+    for (uint32_t i = 1; i <= 6; ++i)
+        WriteBytes(steps / (FormatStepFrameName(i) + ".png"), i % 2 ? MakeTinyPng() : wide);
+
+    const auto scan = AnalyzeSequenceFrames(CollectExportableSequenceFrames(steps));
+    assert(scan.groups.size() == 2 && scan.majorityFrameCount == 3);
+    assert(BuildAspectRatioGroupsJson(scan) ==
+        R"([{"ratio":"1:1","frameCount":3,"maxWidth":2,"maxHeight":2},{"ratio":"2:1","frameCount":3,"maxWidth":4,"maxHeight":2}])");
+    SequenceExportFrameSetRequest request{PathToUtf8(steps), "majority", 1920};
+    ExpectThrowsContaining([&] { BuildSequenceExportFrameSet(request); }, "explicit aspectRatioKey");
+    assert(!fs::exists(steps.parent_path() / "exports"));
+    request.aspectRatioKey = "2:1";
+    const auto set = BuildSequenceExportFrameSet(request);
+    assert(set.exportsDir == steps.parent_path() / "exports");
+    assert(set.outputWidth == 4 && set.outputHeight == 2 && !set.padToOutput);
+    assert(set.frames.size() == 3 && set.frames.front().frameIndex == 2 && set.frames.back().frameIndex == 6);
+    // 2.5 output frames round up to three. No representative is lost.
+    const auto complete = RunNativeFfmpegExport(set, {1.25, 2, 18, "ratio-only"});
+    assert(complete.sourceFrameCount == 6 && complete.aspectExcludedFrameCount == 3);
+    assert(!complete.samplingApplied && complete.skippedFrameCount == 0 && complete.exportedFrameCount == 3);
+    assert(complete.progress.frame == 3 && complete.actualDurationSeconds == 1.5);
+    assert(complete.targetDurationSeconds == 1.25 && complete.holdSeconds == 0.5);
+
+    const auto sampled = RunNativeFfmpegExport(set, {1, 2, 18, "ratio-and-sampling"});
+    assert(sampled.sourceFrameCount == 6 && sampled.aspectExcludedFrameCount == 3);
+    assert(sampled.samplingApplied && sampled.skippedFrameCount == 1 && sampled.exportedFrameCount == 2);
+    assert(sampled.progress.frame == 2 && sampled.actualDurationSeconds == 1.0);
+    WriteBytes(steps / "step_007.png", MakeTinyPng());
+    ExpectThrowsContaining([&] { BuildSequenceExportFrameSet(request); }, "no longer has the most frames");
+    assert(fs::exists(complete.outputPath) && fs::exists(sampled.outputPath));
+}
+
+// Check decoded content as well as counts: duplicating one picture while
+// dropping the middle picture also produces an apparently valid 31-frame MP4.
+void AssertRoundedFrameBudget(const fs::path& root) {
+    using namespace ok_record;
+    const auto previousDirectory = fs::current_path();
+    const auto steps = root / "rounded budget";
+    fs::create_directories(steps);
+    fs::current_path(steps);
+    constexpr int bytesPerFrame = 16 * 16 * 3;
+    {
+        std::ofstream input("gray.rgb", std::ios::binary);
+        for (int index = 0; index < 31; ++index)
+            input << std::string(bytesPerFrame, static_cast<char>(10 + index * 7));
+    }
+    if (std::system("ffmpeg -v error -nostdin -f rawvideo -pixel_format rgb24 -video_size 16x16 "
+                    "-i gray.rgb -frames:v 31 step_%03d.png") != 0)
+        throw std::runtime_error("Unable to generate frame timing fixtures");
+    const auto set = BuildSequenceExportFrameSet({PathToUtf8(steps)});
+    const auto video = RunNativeFfmpegExport(set, {1.02, 30, 0, "rounded"});
+    assert(video.sourceFrameCount == 31 && video.exportedFrameCount == 31 && !video.samplingApplied);
+    assert(video.progress.frame == 31 && video.actualDurationSeconds == 31.0 / 30);
+    assert(video.targetDurationSeconds == 1.02 && video.skippedFrameCount == 0);
+    fs::copy_file(video.outputPath, "rounded.mp4");
+    if (std::system("ffmpeg -v error -nostdin -i rounded.mp4 -pix_fmt rgb24 -f rawvideo output.rgb") != 0)
+        throw std::runtime_error("Unable to decode rounded timing fixture");
+    const auto output = ReadText("output.rgb");
+    assert(output.size() == 31 * bytesPerFrame);
+    for (int i = 0; i < 31; ++i) {
+        const auto value = static_cast<uint8_t>(output[i * bytesPerFrame]);
+        assert(std::abs(value - (10 + i * 7)) <= 3);
+    }
+    fs::current_path(previousDirectory);
+}
+
+void AssertRecordedIccConflict(const fs::path& root) {
+    using namespace ok_record;
+    const auto project = root / "profile-conflict";
+    const auto frames = GetRecordingsRootPath(PathToUtf8(project)) / "frames";
+    auto jpeg = MakeTinyJpeg();
+    // Add one standard JPEG APP2 ICC segment immediately after the JFIF header.
+    const auto& profile = StandardP3IccProfile(StandardP3::Display);
+    const size_t length = profile.size() + 16;
+    std::vector<uint8_t> app2{0xff, 0xe2, static_cast<uint8_t>(length >> 8), static_cast<uint8_t>(length),
+        'I', 'C', 'C', '_', 'P', 'R', 'O', 'F', 'I', 'L', 'E', 0, 1, 1};
+    app2.insert(app2.end(), profile.begin(), profile.end());
+    jpeg.insert(jpeg.begin() + 20, app2.begin(), app2.end());
+    WriteCommittedExportFrame(frames, 1, 2, 2, jpeg); // Sidecar says sRGB.
+    auto set = BuildTimelineExportFrameSet({PathToUtf8(project)});
+    const auto original = ReadText(set.frames.front().framePath);
+    ExpectThrowsContaining([&] { RunNativeFfmpegExport(set, {1, 1, 18, "mismatch"}); }, "ICC profile conflicts");
+    assert(fs::is_empty(set.tempDir) && fs::is_empty(set.exportsDir));
+    assert(ReadText(set.frames.front().framePath) == original);
+    set.frames.front().metadata.colorProfile = "Display P3";
+    const auto valid = RunNativeFfmpegExport(set, {1, 1, 18, "matching"});
+    assert(valid.progress.frame == 1 && fs::exists(valid.outputPath));
+}
+
 ok_record::NativeFfmpegExportResult RunSamplingExportSmoke(const fs::path& root) {
     using namespace ok_record;
-
-    const fs::path sessionRoot = root / "sampled-png-session";
-    const fs::path framesDir = sessionRoot / "frames";
-    const fs::path tempDir = sessionRoot / "temp";
-    const fs::path exportsDir = sessionRoot / "exports";
-    const fs::path logsDir = sessionRoot / "logs";
-    fs::create_directories(framesDir);
-    fs::create_directories(tempDir);
-    fs::create_directories(exportsDir);
-    fs::create_directories(logsDir);
-
-    std::vector<ExportFrame> frames;
-    for (uint32_t frameIndex = 1; frameIndex <= 5; ++frameIndex) {
-        const std::string frameName = FormatFrameName(frameIndex);
-        const fs::path framePath = framesDir / (frameName + kPngFrameExtension);
-        WriteBytes(framePath, MakeTinyPng());
-        frames.push_back({frameIndex, frameName, framePath, {}, {}});
-    }
-
-    FrameMetadata metadata;
-    metadata.width = 2;
-    metadata.height = 2;
-    metadata.components = 4;
-    metadata.componentSize = 8;
-    metadata.pixelFormat = "encoded";
-    metadata.frameStorageFormat = kFrameStoragePng;
-    metadata.frameExtension = kPngFrameExtension;
-
-    ExportFrameSet frameSet;
-    frameSet.sessionRoot = sessionRoot;
-    frameSet.framesDir = framesDir;
-    frameSet.tempDir = tempDir;
-    frameSet.exportsDir = exportsDir;
-    frameSet.logsDir = logsDir;
-    frameSet.frames = frames;
-    frameSet.metadata = metadata;
-    frameSet.storageSpec = {kFrameStoragePng, kPngFrameExtension};
-    frameSet.outputWidth = 2;
-    frameSet.outputHeight = 2;
-    frameSet.sourceType = "test";
-    frameSet.sourcePath = framesDir;
-
-    NativeFfmpegExportRequest request;
-    request.targetDurationSeconds = 1.0;
-    request.outputFps = 2;
-    request.crf = 23;
-    request.exportIdSuffix = "sampled-png-session";
-
-    return RunNativeFfmpegExport(frameSet, request);
+    const auto frames = root / "sampled-png-session" / "frames";
+    fs::create_directories(frames);
+    for (uint32_t index = 1; index <= 5; ++index)
+        WriteBytes(frames / (FormatFrameName(index) + ".png"), MakeTinyPng());
+    const auto set = BuildSequenceExportFrameSet({PathToUtf8(frames)});
+    const auto longVideo = RunNativeFfmpegExport(set, {4.545, 30, 23, "round-down"});
+    assert(longVideo.progress.frame == 136 && longVideo.actualDurationSeconds == 136.0 / 30);
+    assert(longVideo.targetDurationSeconds == 4.545 && longVideo.exportedFrameCount == 5);
+    return RunNativeFfmpegExport(set, {1, 2, 23, "sampled-png-session"});
 }
 
 void AssertSamplingExportResult(const ok_record::NativeFfmpegExportResult& result) {
@@ -539,10 +726,12 @@ int main() {
         assert(ResolveBundledFfmpegPathFromModulePath(modulePath) == fs::absolute(bundledFfmpegPath));
         assert(ResolveBundledFfmpegPathFromModulePath(root / "missing" / "win" / "x64" / "ok-record-addon.uxpaddon").empty());
 
+        AssertTimelinePresetDimensions(root);
         AssertTimelineFrameSetDiscovery(root);
         AssertTimelineTailRecoveryForExport(root);
         AssertTimelineMissingInitialFrameRejected(root);
         AssertRecordingProjectInspection(root);
+        AssertStepFrameScan(root);
         AssertSequenceFrameSetDiscovery(root);
 
         const fs::path ffmpegPath = ResolveFfmpegPath();
@@ -566,7 +755,11 @@ int main() {
         AssertExportResult(RunExportSmoke(root, "png-session", kFrameStoragePng, kPngFrameExtension, MakeTinyPng(), MakeTinyPng()));
         AssertSamplingExportResult(RunSamplingExportSmoke(root));
         AssertSrgbJpegSnapshot(root);
+        AssertArtworkPlayback(root);
         AssertResizedStepsKeepDuration(root);
+        AssertMixedSequenceCounts(root);
+        AssertRoundedFrameBudget(root);
+        AssertRecordedIccConflict(root);
 
         fs::remove_all(root);
         std::cout << "native export runner tests passed\n";

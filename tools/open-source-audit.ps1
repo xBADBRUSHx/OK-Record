@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$PublicUpload
 )
 
@@ -7,8 +7,27 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
-$candidateFiles = git ls-files --cached --others --exclude-standard
-$untrackedFiles = @(git ls-files --others --exclude-standard)
+# Git's default line output quotes non-ASCII paths and escapes their bytes.
+# Read NUL-separated UTF-8 directly, independent of the Windows console code page.
+function Get-AuditPaths([string]$Selection) {
+    $proc = New-Object Diagnostics.Process
+    $proc.StartInfo.FileName = 'git'
+    $proc.StartInfo.Arguments = "ls-files -z $Selection --exclude-standard"
+    $proc.StartInfo.WorkingDirectory = $RepoRoot
+    $proc.StartInfo.UseShellExecute = $false
+    $proc.StartInfo.RedirectStandardOutput = $true
+    $proc.StartInfo.StandardOutputEncoding = [Text.Encoding]::UTF8
+    try {
+        [void]$proc.Start()
+        $paths = $proc.StandardOutput.ReadToEnd()
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) { throw 'Cannot enumerate Git paths for the public source audit.' }
+        return $paths.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)
+    } finally { $proc.Dispose() }
+}
+
+$untrackedFiles = @(Get-AuditPaths '--others')
+$candidateFiles = @(Get-AuditPaths '--cached') + $untrackedFiles
 $pathPatterns = @(
     '(^|/)dist/',
     '(^|/)native/(win/x64|mac)/',
@@ -21,6 +40,7 @@ $pathPatterns = @(
     '(^|/)adobe_photoshop_sdk',
     '(^|/)Photoshop SDK',
     '\.(ccx|zxp|psd|psb|psdc|mp4|mov|avi|dll|exe|zip)$',
+    '(^|/)ok-record-mac-diagnostics-[^/]+\.tar\.gz$',
     '\.(ccx|zip)\.sha256$'
 )
 

@@ -32,6 +32,7 @@ function createInitialRecorderState(defaults = {}) {
     exportSourceDir: "",
     exportSourceKind: "",
     exportSourceOutputDir: "",
+    exportSourceExportsDir: "",
     exportSourceSession: null,
     exportSourceFrameCount: 0,
     exportSourceLastFramePath: "",

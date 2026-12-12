@@ -1,7 +1,7 @@
 #include "export_color_frames.h"
 #include "mac_image_io.h"
 #include "rgb_icc_profile.h"
-#include "rec709_transfer.h"
+#include "srgb_transfer.h"
 
 #include <CoreGraphics/CoreGraphics.h>
 #include <algorithm>
@@ -113,15 +113,15 @@ CfPtr<CGImageRef> RawImage(const ExportFrame& frame, CGColorSpaceRef space) {
 }
 
 void WriteRgbPng(const fs::path& path, const std::vector<uint8_t>& rgb, size_t width, size_t height) {
-    CfPtr<CGColorSpaceRef> space(CGColorSpaceCreateWithName(kCGColorSpaceITUR_709));
+    CfPtr<CGColorSpaceRef> space(CGColorSpaceCreateWithName(kCGColorSpaceSRGB));
     CfPtr<CGDataProviderRef> data(CGDataProviderCreateWithData(nullptr, rgb.data(), rgb.size(), nullptr));
     CfPtr<CGImageRef> image(data && space ? CGImageCreate(width, height, 8, 24, width * 3, space.get(),
         kCGImageAlphaNone, data.get(), nullptr, false, kCGRenderingIntentRelativeColorimetric) : nullptr);
     CfPtr<CFURLRef> url(CreateFileUrl(path));
     CfPtr<CGImageDestinationRef> destination(url ? CGImageDestinationCreateWithURL(url.get(), CFSTR("public.png"), 1, nullptr) : nullptr);
-    if (!image || !destination) throw std::runtime_error("Unable to create Rec.709 video input");
+    if (!image || !destination) throw std::runtime_error("Unable to create sRGB video input");
     CGImageDestinationAddImage(destination.get(), image.get(), nullptr);
-    if (!CGImageDestinationFinalize(destination.get())) throw std::runtime_error("Unable to write Rec.709 video input");
+    if (!CGImageDestinationFinalize(destination.get())) throw std::runtime_error("Unable to write sRGB video input");
 }
 
 }  // namespace
@@ -137,7 +137,7 @@ const std::vector<uint8_t>& ExportColorFrames::NamedProfile(const std::string& n
 
 bool ExportColorFrames::CanReadSrgbJpegDirectly(const ExportFrame& frame) {
     const auto& m = frame.metadata;
-    if (frame.metadataPath.empty() || m.frameStorageFormat != kFrameStorageJpeg ||
+    if (frame.metadataPath.empty() || m.sessionId != kRecordingTimelineId || m.frameStorageFormat != kFrameStorageJpeg ||
         (m.colorProfile != "sRGB" && m.colorProfile != "sRGB IEC61966-2.1")) return false;
     const auto source = OpenImage(frame.framePath);
     CfPtr<CFDictionaryRef> info(CGImageSourceCopyPropertiesAtIndex(source.get(), 0, nullptr));
@@ -160,7 +160,7 @@ bool ExportColorFrames::CanReadSrgbJpegDirectly(const ExportFrame& frame) {
         std::equal(srgb_.begin() + 68, srgb_.end(), bytes + 68);
 }
 
-bool ExportColorFrames::WriteRec709Png(const ExportFrame& frame, bool raw, const fs::path& output,
+bool ExportColorFrames::WriteSrgbPng(const ExportFrame& frame, bool raw, const fs::path& output,
     uint32_t outputWidth, uint32_t outputHeight, bool pad, const std::atomic_bool* cancelled) {
     CheckExportCancelled(cancelled);
     const auto& m = frame.metadata;
@@ -188,7 +188,15 @@ bool ExportColorFrames::WriteRec709Png(const ExportFrame& frame, bool raw, const
         if (pngColor.transfer) {
             transfer = pngColor.transfer;
             assign = pngColor.primaries == 12 ? &StandardP3IccProfile(StandardP3::Display) : &srgb_;
-        } else if (!embedded && !m.colorProfile.empty()) {
+        } else if (embedded && !m.colorProfile.empty()) {
+            const auto space = CGImageGetColorSpace(image.get());
+            CfPtr<CFDataRef> icc(space ? CGColorSpaceCopyICCData(space) : nullptr);
+            const auto length = icc ? CFDataGetLength(icc.get()) : 0;
+            if (length < 132 || static_cast<size_t>(length) > kMaxRgbIccProfileBytes)
+                throw std::runtime_error("Unable to read the embedded recording ICC profile");
+            const auto bytes = CFDataGetBytePtr(icc.get());
+            RequireRecordedProfile({bytes, bytes + length}, m.colorProfile);
+        } else if (!m.colorProfile.empty()) {
             assign = &NamedProfile(m.colorProfile);
         } else if (!embedded && Number(Dictionary(info.get(), kCGImagePropertyExifDictionary), kCGImagePropertyExifColorSpace) == 2) {
             assign = &NamedProfile("Adobe RGB (1998)");
@@ -246,7 +254,7 @@ bool ExportColorFrames::WriteRec709Png(const ExportFrame& frame, bool raw, const
     DrawOnWhite(context.get(), image.get(), width, height, orientation);
     CGContextFlush(context.get());
     if (transfer_.empty() || transferKind_ != transfer) {
-        transfer_ = MakeRec709Transfer(transfer);
+        transfer_ = MakeSrgbTransfer(transfer);
         transferKind_ = transfer;
     }
     std::vector<uint8_t> rgb(width * height * 3);

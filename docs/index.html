@@ -410,7 +410,7 @@
       </div>
 
       <h2 id="download">1. 下载哪个版本</h2>
-      <p>下载页面：<a href="https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.3" target="_blank" rel="noopener">Win OK-Record v1.1.3</a></p>
+      <p>下载页面：<a href="https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.4" target="_blank" rel="noopener">Win OK-Record v1.1.4</a></p>
       <p><strong>★ 仅支持 Photoshop 2023 24.4.0 或更高版本。</strong></p>
       <p>Release 页面里有两个 <code>.ccx</code> 安装文件：</p>
       <ul>
@@ -454,9 +454,11 @@
 
       <h2 id="before">3. 录制前建议</h2>
       <p>开始录制前，先把 Photoshop 文档保存为本地 PSD/PSB 文件。保存过的 PSD/PSB 即使当前画布还有未保存修改，也可以继续录制。</p>
+      <p>自动录制仅支持 8 位/通道。可在 Photoshop 的「图像 > 模式」中查看位深。录制期间改成 16 位或 32 位会停止采样，原画稿和已保存的帧会保留。16 位画稿仍可手动保存单张 8 位 PNG 步骤图。</p>
       <p>如果文档从未保存到本地目录，点击开始录制会提示先保存，不会写入序列帧。</p>
       <p>录制中关闭当前 PSD/PSB 会正常结束录制，不会把文档关闭误报为未保存；关闭其他文档不会停止当前录制。</p>
       <p>录制中切到其他文档时，原文档的时间线会等待，不会采样其他文档。切回原文档后会自动重新计时采样；如果手动暂停，则需要手动继续。</p>
+      <p>同一文件夹里的同名 PSD 和 PSB 默认共用一个项目目录。遇到续写提示时，选「确定」把新帧接到已有时间线，选「取消」可另选目录。退出文件夹选择后不会开始录制。</p>
       <p>可以在保存文档后手动指定 OK-Record 保存目录。没有手动指定时，OK-Record 会自动存放到 Photoshop 文档的保存路径附近；手动指定只对当前 PSD/PSB 生效。需要让增量 PSD/PSB 续写旧项目时，请在那个文件里再次指定同一个 OK-Record 保存目录。</p>
       <p>录制失败、手动采样失败、导出完成或导出失败时，插件会弹出提醒窗口。关闭弹窗后，面板底部仍会保留详情信息，方便选中并复制给开发者排查。</p>
 
@@ -574,6 +576,7 @@
       <p><code>指定 OK-Record 保存目录</code> 用来设置当前录制项目目录。手动选择后，OK-Record 会直接在你选的目录下创建 <code>步骤图_Steps</code> 和 <code>延时录制_Recordings</code>。这个选择只绑定当前 PSD/PSB；如果要让增量 PSD/PSB 续录到同一个项目，需要在那个文件里再次选择同一个项目目录。</p>
       <p>正在录制或正在写入时不能切换保存目录。暂停录制时可以切换目录；切换后当前暂停录制会结束，之后会按新目录恢复或重新开始。</p>
       <p>如果没有手动选择目录，且 Photoshop 文档已经保存，OK-Record 会在 PSD 同级目录创建 <code>OK-Record_PSD文件名</code> 文件夹。新保存的其他 PSD/PSB 默认使用自己的项目文件夹。需要回到默认目录时，重新选择这个默认项目文件夹即可。</p>
+      <p>清空前请核对确认框中的文档和目录。共用目录的作品会一起失去这些录制帧。已导出的视频和步骤图会保留。</p>
       <p>打开序列帧目录和打开步骤图目录可以快速进入对应文件夹。</p>
       <p>指定保存目录前，先打开或保存一份本地 PSD/PSB。选择或打开目录失败时，插件会显示原因。</p>
       <figure class="screenshot">
@@ -592,9 +595,10 @@
       </ul>
 
       <h2 id="export">6. 导出设置</h2>
-      <p>步骤图 PNG 会保留 RGB 画稿的颜色配置和透明度，方便回到 Photoshop 继续使用。导出 MP4 时，插件自动将画面转换为适合网络分享的 SDR Rec.709，透明区域显示为白色。</p>
+      <p>步骤图 PNG 保留画稿的颜色配置和透明度。导出 MP4 时，sRGB 原稿保留原有明暗，P3 等宽色域原稿自动转换到 sRGB，透明区域显示为白色。</p>
       <p>点击“导出设置”标题展开导出选项和按钮。</p>
       <p>录制中请先暂停再导出。暂停后可以直接导出，也可以继续录制，新的序列帧会接在原来的尾号后面。</p>
+      <p>遇到多种画幅比例，默认可自动补边保留全部比例。若只导出帧数最多的一组，请确认要保留的比例和数量。出现并列时可逐组选择。原始帧文件会保留。</p>
       <p>导出时会显示当前进度和已用时间；显示 100% 时，视频已保存完成。完成后点击“打开导出目录”查看视频，或点击“确定”关闭提示。错误和录制恢复详情仍可在面板底部选中复制。</p>
       <ul>
         <li>导出视频：使用当前或已选择的序列帧目录导出 MP4。</li>
@@ -612,11 +616,13 @@
       <ul>
         <li><span class="step-title">每帧停留</span>：根据当前源帧数量反推视频时长。大量源帧导出为短视频时，OK-Record 会自动均匀抽取代表帧。</li>
         <li><span class="step-title">视频时长</span>：优先控制最终视频长度。源帧太多时会保留首尾帧并均匀抽取中间帧，不会强制导出超长视频。</li>
-        <li><span class="step-title">质量预设</span>：控制视频压缩质量。质量越高，画面越清晰，文件也会更大。</li>
-        <li><span class="step-title">分辨率</span>：控制导出视频的最大尺寸。分辨率越高，细节越完整，导出文件也会更大。</li>
+        <li><span class="step-title">质量预设</span>：决定新录制帧的存储质量。提高预设会增加磁盘占用，已有帧保持原样。</li>
+        <li><span class="step-title">分辨率</span>：限制新录制帧和导出视频的最长边。选 4K 时，2000 × 3000 的画稿保留原尺寸，4000 × 6000 的画稿缩到 2560 × 3840。手动步骤图保留原尺寸。</li>
       </ul>
+      <p>视频按 30 帧/秒输出，总帧数四舍五入到最接近的整数。例如 1.02 秒对应 31 帧，实际时长约 1.033 秒。导出详情会分别列出按画幅排除的图片、抽帧跳过的图片和成片帧数。</p>
       <p>数值输入框统一为 60px，未编辑时最多显示两位小数，例如 0.909 显示为 0.91；点击编辑可查看原值。显示舍入不改变计算、导出和保存精度，较小的正数可能显示为 0。输入小数点时不会提前改写数值。</p>
 
+      <p>如果提示时间线缺帧，请先复制整个项目目录，在副本中找回缺失的图片及对应的 JSON 文件。无法补回时，可另选新目录继续作画。</p>
       <h2 id="files">7. 文件保存在哪里</h2>
       <p>如果 Photoshop 文档已经保存，默认会保存在 PSD 同级目录的项目文件夹里。</p>
       <pre><code>OK-Record_PSD文件名/
@@ -730,6 +736,12 @@
         "截图待放：Photoshop 中打开 OK-Record 插件面板。": "Screenshot placeholder: OK-Record plugin panel opened in Photoshop.",
         "如果你的加载工具没有刷新，请先关闭 Photoshop，重新加载解压后的插件目录，再打开 Photoshop。": "If your loading tool does not refresh, close Photoshop first, reload the extracted plugin directory, then open Photoshop again.",
         "。": ".",
+        "自动录制仅支持 8 位/通道。可在 Photoshop 的「图像 > 模式」中查看位深。录制期间改成 16 位或 32 位会停止采样，原画稿和已保存的帧会保留。16 位画稿仍可手动保存单张 8 位 PNG 步骤图。": "Automatic recording requires 8 bits per channel. Check Image > Mode in Photoshop. Switching to 16 or 32 bits stops recording and leaves the artwork and saved frames intact. You can still save individual 8-bit PNG steps from 16-bit artwork.",
+        "同一文件夹里的同名 PSD 和 PSB 默认共用一个项目目录。遇到续写提示时，选「确定」把新帧接到已有时间线，选「取消」可另选目录。退出文件夹选择后不会开始录制。": "A PSD and PSB with the same base name in one folder share the default project. When prompted, choose OK to append to that timeline or Cancel to pick another folder. Leaving the picker without a selection keeps recording stopped.",
+        "清空前请核对确认框中的文档和目录。共用目录的作品会一起失去这些录制帧。已导出的视频和步骤图会保留。": "Check the document and folder in the confirmation dialog. Clearing frames affects all artwork that shares the project. Exported videos and step images are kept.",
+        "遇到多种画幅比例，默认可自动补边保留全部比例。若只导出帧数最多的一组，请确认要保留的比例和数量。出现并列时可逐组选择。原始帧文件会保留。": "For mixed aspect ratios, the first option pads the images to keep every ratio. To use only the largest group, confirm the ratio and number of images to keep. Tied groups are offered one at a time. The source files are preserved.",
+        "视频按 30 帧/秒输出，总帧数四舍五入到最接近的整数。例如 1.02 秒对应 31 帧，实际时长约 1.033 秒。导出详情会分别列出按画幅排除的图片、抽帧跳过的图片和成片帧数。": "At 30 fps the frame count is rounded to the nearest whole frame. A target of 1.02 seconds gives 31 frames, about 1.033 seconds. Export details distinguish images excluded by aspect ratio, images skipped by sampling and encoded video frames.",
+        "如果提示时间线缺帧，请先复制整个项目目录，在副本中找回缺失的图片及对应的 JSON 文件。无法补回时，可另选新目录继续作画。": "If a timeline has gaps, copy the project and restore the missing images and matching JSON files in the copy. If any are unavailable, choose a new project folder to keep drawing.",
         "开始录制前，先把 Photoshop 文档保存为本地 PSD/PSB 文件。保存过的 PSD/PSB 即使当前画布还有未保存修改，也可以继续录制。": "Before recording, save the Photoshop document as a local PSD/PSB file. A saved PSD/PSB can keep recording even when the current canvas has unsaved edits.",
         "如果文档从未保存到本地目录，点击开始录制会提示先保存，不会写入序列帧。": "If the document has never been saved to a local folder, clicking Start Recording shows a save-first warning and does not write sequence frames.",
         "录制中关闭当前 PSD/PSB 会正常结束录制，不会把文档关闭误报为未保存；关闭其他文档不会停止当前录制。": "Closing the current PSD/PSB while recording ends recording normally instead of misreporting the document as unsaved. Closing another document does not stop the current recording.",
@@ -808,7 +820,7 @@
         "采样间隔：自动录制多久保存一帧。间隔越短，记录越细，文件也会更多。": "Sampling interval: how often automatic recording saves one frame. A shorter interval captures more detail and creates more files.",
         "延迟采样：到达采样时间后，先等待 Photoshop 空闲，再保存画面。": "Delayed capture: after the sampling time arrives, wait for Photoshop to become idle before saving the canvas.",
         "最长等待时间：如果一直没有等到空闲，超过这个时间后仍会保存一帧。": "Maximum wait time: if Photoshop never becomes idle, a frame is still saved after this time is reached.",
-        "步骤图 PNG 会保留 RGB 画稿的颜色配置和透明度，方便回到 Photoshop 继续使用。导出 MP4 时，插件自动将画面转换为适合网络分享的 SDR Rec.709，透明区域显示为白色。": "Step PNGs retain the RGB artwork’s color profile and transparency for further work in Photoshop. MP4 export automatically converts the artwork to SDR Rec.709 for sharing and displays transparent areas on white.",
+        "步骤图 PNG 保留画稿的颜色配置和透明度。导出 MP4 时，sRGB 原稿保留原有明暗，P3 等宽色域原稿自动转换到 sRGB，透明区域显示为白色。": "Step PNGs retain the artwork’s color profile and transparency. MP4 export preserves sRGB tones, converts wide-gamut artwork such as P3 to sRGB, and displays transparency on white.",
         "点击“导出设置”标题展开导出选项和按钮。": "Click the Export Settings heading to show export options and buttons.",
         "录制中请先暂停再导出。暂停后可以直接导出，也可以继续录制，新的序列帧会接在原来的尾号后面。": "Pause before exporting. After pausing, you can export directly or continue recording; new frames continue after the existing frame numbers.",
         "导出时会显示当前进度和已用时间；显示 100% 时，视频已保存完成。完成后点击“打开导出目录”查看视频，或点击“确定”关闭提示。错误和录制恢复详情仍可在面板底部选中复制。": "Export shows progress and elapsed time; 100% means the video has been saved. Choose Open Export Folder to find it, or OK to dismiss the notice. Error and recording recovery details remain selectable at the bottom of the panel.",
@@ -823,9 +835,9 @@
         "视频时长": "Video Duration",
         "：优先控制最终视频长度。源帧太多时会保留首尾帧并均匀抽取中间帧，不会强制导出超长视频。": ": prioritizes the final video length. If there are too many source frames, the first and last frames are kept while middle frames are sampled evenly, so export is not forced into an overly long video.",
         "质量预设": "Quality Preset",
-        "：控制视频压缩质量。质量越高，画面越清晰，文件也会更大。": ": controls video compression quality. Higher quality keeps the image clearer and creates a larger file.",
+        "：决定新录制帧的存储质量。提高预设会增加磁盘占用，已有帧保持原样。": ": sets the storage quality of new recording frames. Higher settings use more disk space. Existing frames stay unchanged.",
         "分辨率": "Resolution",
-        "：控制导出视频的最大尺寸。分辨率越高，细节越完整，导出文件也会更大。": ": controls the maximum exported video size. Higher resolution preserves more detail and creates a larger file.",
+        "：限制新录制帧和导出视频的最长边。选 4K 时，2000 × 3000 的画稿保留原尺寸，4000 × 6000 的画稿缩到 2560 × 3840。手动步骤图保留原尺寸。": ": limits the long edge of new recording frames and exported video. At 4K, a 2000 × 3000 canvas keeps its size and a 4000 × 6000 canvas becomes 2560 × 3840. Manual step PNGs keep their original size.",
         "数值输入框统一为 60px，未编辑时最多显示两位小数，例如 0.909 显示为 0.91；点击编辑可查看原值。显示舍入不改变计算、导出和保存精度，较小的正数可能显示为 0。输入小数点时不会提前改写数值。": "All numeric inputs are 60px wide. Unfocused values show at most two decimal places: for example, 0.909 is shown as 0.91. Click to edit the original value. Display rounding does not reduce calculation, export or saved-setting precision; very small positive values may appear as 0. Typing a decimal point does not rewrite your input.",
         "如果 Photoshop 文档已经保存，默认会保存在 PSD 同级目录的项目文件夹里。": "If the Photoshop document has been saved, files are saved in a project folder beside the PSD by default.",
         "frames": "frames",

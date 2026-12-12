@@ -1,9 +1,9 @@
 {
   "schema": "ok-record.update-manifest.v1",
-  "version": "1.1.3",
-  "releaseDate": "2026-12-03",
-  "releasePageUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.3",
-  "downloadUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/download/v1.1.3/OK-Record_with-ffmpeg.ccx",
+  "version": "1.1.4",
+  "releaseDate": "2026-12-12",
+  "releasePageUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.4",
+  "downloadUrl": "https://github.com/xBADBRUSHx/OK-Record/releases/download/v1.1.4/OK-Record_with-ffmpeg.ccx",
   "netdiskUrl": "",
-  "summary": "选择或打开目录失败时会显示原因。Windows 原生组件改为静态链接 Microsoft C++ 运行库，减少安装依赖。"
+  "summary": "延时录制仅支持 8 位 PSD/PSB，16 位仍可手动保存步骤图。改进录制和视频色彩、4K 尺寸及切换文档后的恢复，增加缺帧和误清空保护。"
 }

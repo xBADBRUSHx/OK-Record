@@ -52,6 +52,69 @@ function stageManifestVersion(manifestPath, version) {
   }
 }
 
+// Both builders prepare and check a private directory on the destination volume.
+// Keep replaced files until every rename succeeds, so a locked CCX also rolls
+// back its manifest, checksum and inspection directory.
+function publishPackage(stageDir, packageName, kind) {
+  const stage = path.resolve(stageDir);
+  const output = path.dirname(stage);
+  if (!/^\.ok-record-build-[A-Za-z0-9]+$/.test(path.basename(stage)) ||
+      !["release", "user"].includes(kind)) {
+    throw new Error("Invalid package staging directory or package kind.");
+  }
+  rejectExistingLink(stage);
+  const artifacts = [packageName + ".zip", packageName + ".zip.sha256"];
+  if (kind === "release") {
+    validateReleaseTarget(output, path.join(output, "release", packageName), packageName);
+    rejectExistingLink(path.join(stage, "release"));
+    artifacts.push(packageName + ".ccx", packageName + ".ccx.sha256", path.join("release", packageName));
+  } else if (!packageName || /[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(packageName)) {
+    throw new Error("Invalid user package name.");
+  }
+
+  const moves = artifacts.map((relative) => {
+    const from = path.join(stage, relative);
+    const to = path.join(output, relative);
+    const directory = path.dirname(relative) === "release";
+    for (const candidate of [from, to]) {
+      rejectExistingLink(candidate);
+      if (candidate === to && !fs.existsSync(to)) continue;
+      const stat = fs.statSync(candidate);
+      if (directory ? !stat.isDirectory() : !stat.isFile()) throw new Error("Wrong artifact type: " + candidate);
+      if (directory && !fs.existsSync(path.join(candidate, "release-manifest.json"))) {
+        throw new Error("Refusing to replace an unidentified release directory: " + candidate);
+      }
+    }
+    return { from, to, relative };
+  });
+
+  if (kind === "release") fs.mkdirSync(path.join(output, "release"), { recursive: true });
+  const previous = fs.mkdtempSync(path.join(output, ".ok-record-previous-"));
+  const undo = [];
+  try {
+    for (const { from, to, relative } of moves) {
+      if (fs.existsSync(to)) {
+        const backup = path.join(previous, path.basename(relative));
+        fs.renameSync(to, backup);
+        undo.push([backup, to]);
+      }
+      fs.renameSync(from, to);
+      undo.push([to, from]);
+    }
+  } catch (error) {
+    const failures = [];
+    for (const [from, to] of undo.reverse()) {
+      try { fs.renameSync(from, to); } catch (failure) { failures.push(failure.message); }
+    }
+    if (failures.length) {
+      throw new Error(error.message + ". Restore files from " + previous + ": " + failures.join(", "));
+    }
+    fs.rmdirSync(previous);
+    throw error;
+  }
+  fs.rmSync(previous, { recursive: true });
+}
+
 if (require.main === module) {
   try {
     const [command, ...args] = process.argv.slice(2);
@@ -59,8 +122,10 @@ if (require.main === module) {
       validateReleaseTarget(args[0], args[1], args[2]);
     } else if (command === "stage-version" && args.length === 2) {
       stageManifestVersion(args[0], args[1]);
+    } else if (command === "publish" && args.length === 3) {
+      publishPackage(...args);
     } else {
-      throw new Error("Expected validate-target <output-root> <package-dir> <name> or stage-version <manifest> <version>.");
+      throw new Error("Expected validate-target <output-root> <package-dir> <name> or stage-version <manifest> <version> or publish <stage> <name> <release|user>.");
     }
   } catch (error) {
     console.error(error.message);
@@ -68,4 +133,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { validatePackageName, validateReleaseTarget, stageManifestVersion };
+module.exports = { validatePackageName, validateReleaseTarget, stageManifestVersion, publishPackage };

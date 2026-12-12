@@ -10,7 +10,7 @@ It does not continuously record your screen. Instead, it saves snapshots of the 
 
 Download the `.ccx` installer from GitHub Releases:
 
-[Win OK-Record v1.1.3](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.3)
+[Win OK-Record v1.1.4](https://github.com/xBADBRUSHx/OK-Record/releases/tag/v1.1.4)
 
 User guide with screenshots: [OK-Record User Guide](https://xbadbrushx.github.io/OK-Record/)
 
@@ -25,11 +25,13 @@ The current public package is a Windows test build. The release page provides tw
 
 The author currently does not have a macOS development environment and cannot deploy or test the macOS version. macOS users need to download the source code and adapt, build, and test it themselves.
 
-## What's New in v1.1.3
+## What's New in v1.1.4
 
-- The save-folder button prompts you to open or save a local PSD/PSB when the current document cannot be used. Folder actions explain why a selection or open failed.
-- The Windows addon links the Microsoft C++ runtime statically, reducing installation dependencies.
-
+- Automatic recording requires a local 8-bit PSD or PSB. Changing to 16 or 32 bits per channel stops sampling and preserves the document and existing frames. Manual steps from 16-bit documents remain available as 8-bit PNGs.
+- The 4K preset caps the long edge at 3840 pixels and keeps smaller images at their original size. Improved sRGB and P3 color handling. Manual PNGs retain transparency.
+- Recording follows document switches, pauses and resumes. Step counts follow the current folder. A successful retry dismisses the corresponding error.
+- Shared same-name PSD and PSB timelines require confirmation. Gaps block appending and identify the missing frame. Clearing rechecks the target document and folder.
+- Improved aspect ratio selection, exported frame counts and duration calculations. Reduced redundant reads on long timelines and timer writes while painting.
 
 ## Features
 
